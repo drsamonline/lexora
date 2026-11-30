@@ -91,6 +91,18 @@ Generic compressors (Zstandard, XZ, Brotli) treat text as opaque bytes. Document
 - Claiming any performance advantage over Zstd/Brotli/XZ/PPMd before reproducible benchmark evidence exists **at protocol scope**. R6 is protocol-*shaped* — 3 splits, 3 reps, 6 systems, leak audit clean — but at 5.9 MB rather than the 1.054 GiB corpus, so its CHCE figure is labelled as such and gate **G2 is still open** ([docs/BENCHMARK_RESULTS.md](docs/BENCHMARK_RESULTS.md), [PATH_TO_V1](docs/PATH_TO_V1.md) P0). No ratio is published as a result.
 - Being a general-purpose archive format.
 
+## Where it sits in the fleet
+
+LEXORA canonicalises text; it is not an archive reader and does not claim a magic
+number. The fleet's format boundaries — which member reads which container, and the
+rule that a member which cannot read a file names the one that can — are on one
+canonical page: `compfactory/docs/FLEET.md`.
+
+The neighbour worth knowing about is **smlz**, the browser archive tool: ZIP, TAR,
+TAR.GZ, GZIP and DEFLATE on the platform's own codec, no binary and no network. It
+detects a `.dr` stream, refuses in words, and points at ziptastic — it never
+implements a codec, which is the same boundary LEXORA keeps on the text side.
+
 ## Features by maturity
 
 | Status | Capability |
