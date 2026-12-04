@@ -135,6 +135,12 @@ GRAM_SCHEMA = (
     " postings BLOB NOT NULL) WITHOUT ROWID"
 )
 
+#: Grams per read on the write path. SQLite caps bound parameters (999 on the oldest
+#: builds still in the wild), and 400 grams is one `IN (...)` per chunk well under that
+#: while keeping the chunk count low: a 1,044-gram document costs three chunks, not 1,044
+#: statements. See `benchmarks/gram_write_probe.py` for the measured difference.
+_GRAM_WRITE_CHUNK = 400
+
 #: Which documents carry gram rows at all. One row per document, so "is this document
 #: indexed" is a primary-key lookup rather than a scan of every posting list — and a
 #: document whose blob failed verification is simply absent, which is what leaves it
@@ -576,22 +582,39 @@ class Catalog:
     def _grams_write(self, doc_id: int, grams: set[str]) -> None:
         """Merge one document's id into every posting list it belongs in.
 
+        The lists are read in chunks, merged in memory and written back with one
+        `executemany` per chunk, so the cost of an add is one round trip per CHUNK of
+        grams instead of two per gram (ADR-0029). The merge itself is unchanged: an
+        existing list keeps its order and gains the id at the end, and a gram the
+        document is already in is left alone, so a re-add is still a no-op.
+
         The coverage marker is written last and only when there is a gram to write, so
         `doc_gram_docs` never claims a document the posting lists cannot answer for.
         """
-        for gram in grams:
-            row = self._conn.execute(
-                "SELECT postings FROM doc_grams WHERE gram = ?", (gram,)
-            ).fetchone()
-            ids = _unpack_postings(row["postings"]) if row else []
-            if doc_id in ids:
-                continue  # already recorded: a re-add of the same document is a no-op
-            ids.append(doc_id)
-            self._conn.execute(
-                "INSERT INTO doc_grams(gram, postings) VALUES (?, ?)"
-                " ON CONFLICT(gram) DO UPDATE SET postings = excluded.postings",
-                (gram, _pack_postings(ids)),
-            )
+        ordered = sorted(grams)
+        for start in range(0, len(ordered), _GRAM_WRITE_CHUNK):
+            chunk = ordered[start:start + _GRAM_WRITE_CHUNK]
+            marks = ",".join("?" * len(chunk))
+            current = {
+                row["gram"]: _unpack_postings(row["postings"])
+                for row in self._conn.execute(
+                    f"SELECT gram, postings FROM doc_grams WHERE gram IN ({marks})",
+                    chunk,
+                )
+            }
+            writes = []
+            for gram in chunk:
+                ids = current.get(gram, [])
+                if doc_id in ids:
+                    continue  # already recorded: a re-add of the same document is a no-op
+                ids.append(doc_id)
+                writes.append((gram, _pack_postings(ids)))
+            if writes:
+                self._conn.executemany(
+                    "INSERT INTO doc_grams(gram, postings) VALUES (?, ?)"
+                    " ON CONFLICT(gram) DO UPDATE SET postings = excluded.postings",
+                    writes,
+                )
         if grams:
             # The digest is written in the same transaction as the postings it
             # describes, so a delete can follow it without re-deriving it — and it is

@@ -1,0 +1,66 @@
+{
+ "probe": "gram_write_probe",
+ "question": "what does adding one document to the gram index cost, and does batching the write change what is stored?",
+ "note": "Synthetic Zipfian Chinese from the committed pool, trigram tokenizer. Statement counts are the primary figures; seconds are reported for context. postings_identical must be true.",
+ "sqlite": "3.40.1",
+ "shapes": {
+  "small": {
+   "documents": 50,
+   "characters_per_document": 300,
+   "distinct_grams_before": 5672,
+   "grams_in_document": 365,
+   "chunk_size": 400,
+   "chunks": 1,
+   "adds": {
+    "per_gram": {
+     "doc_grams_statements": 766,
+     "posting_lists_read": 383,
+     "seconds": 0.0378,
+     "grams_in_document": 365,
+     "documents": 51,
+     "distinct_grams": 5754
+    },
+    "batched": {
+     "doc_grams_statements": 384,
+     "posting_lists_read": 1,
+     "seconds": 0.0266,
+     "grams_in_document": 365,
+     "documents": 51,
+     "distinct_grams": 5754
+    }
+   },
+   "statements_ratio": 2.0,
+   "postings_identical": true,
+   "index_sha256": "e3e9f684ead8829ec3ace2ceb553d28d672e79d8ac4c2a8ce42de3cdccf82eaa"
+  },
+  "named": {
+   "documents": 500,
+   "characters_per_document": 1200,
+   "distinct_grams_before": 19478,
+   "grams_in_document": 1018,
+   "chunk_size": 400,
+   "chunks": 3,
+   "adds": {
+    "per_gram": {
+     "doc_grams_statements": 2072,
+     "posting_lists_read": 1036,
+     "seconds": 0.3366,
+     "grams_in_document": 1018,
+     "documents": 501,
+     "distinct_grams": 19486
+    },
+    "batched": {
+     "doc_grams_statements": 1039,
+     "posting_lists_read": 3,
+     "seconds": 0.3946,
+     "grams_in_document": 1018,
+     "documents": 501,
+     "distinct_grams": 19486
+    }
+   },
+   "statements_ratio": 2.0,
+   "postings_identical": true,
+   "index_sha256": "757b295cc3f3b47abe80fcae6821633972e2d378d80db87484f0d434c80bb830"
+  }
+ }
+}

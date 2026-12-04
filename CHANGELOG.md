@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+**Changed — an add writes the gram index in chunks, not one posting list at a time
+(ADR-0029).** Schema v4 made a gram *lookup* cost the size of its answer and ADR-0028 made a
+*delete* cost the size of the document; the *write* was still a round trip per gram —
+`_grams_write` read one posting list, decoded it, merged the id and wrote it back, so a
+1,200-character Chinese document (~1,000 grams) cost **2,072** `doc_grams` statements of which
+**1,036** were reads that could not change the answer. It now reads 400 grams per
+`SELECT ... WHERE gram IN (...)`, merges in memory and writes each chunk with one
+`executemany`: **3** reads (345× fewer), **1,039** statements, and a **byte-identical** index —
+the probe hashes every posting list in both catalogs and exits non-zero if they differ. Wall
+time moves little (0.290 s → 0.270 s median on the named shape) because on a local SQLite file
+the page writes dominate, and that is stated in the ADR rather than claimed as a speed-up.
+`benchmarks/gram_write_probe.py` → `benchmarks/results-gram-write.json` is the artifact;
+`tests/test_gram_write_batch.py` is 7 tests. The pre-change loop is kept in the probe and the
+test as the reference, not in the shipped module.
+
 **Changed — a delete is bounded by the document, not by the vocabulary (ADR-0028).** Schema
 v4 gave a gram *lookup* the size of its answer and left the *delete* decoding every posting
 list in the table: unindexing one document on a 500-document catalog decoded **19,478** lists
