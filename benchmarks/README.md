@@ -10,6 +10,8 @@ benchmarks/
   harness.py                  the only tool that produces measurement artifacts
   corpus.py                   corpus fetch (curated ids, or PG catalog selection)
   rss_probe.py                peak-RSS + throughput probe (separate method, separate artifact)
+  compact_probe.py            what a compaction decodes: blobs per live document, gram statements
+  results-compact.json        compact() re-reads 1.0x the live corpus to remove two rows
   provenance/                 committed sidecars: what the corpus contains, and its rights
   results-r0.json             R0 — smoke baseline (baselines only)
   results-r3.json             R3 — smoke baseline (baselines only)

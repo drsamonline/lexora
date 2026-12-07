@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+**Measured — `compact()` costs the corpus, not the change, and now there is a number for it.**
+ADR-0028 priced a delete by the posting lists it decoded and ADR-0029 priced a write by the
+statements it issued; `compact()`, the one lossy call in the module, had no measurement at all.
+`benchmarks/compact_probe.py` → `benchmarks/results-compact.json` counts what it decodes, the
+same way: on the 500-document shape (500 × 1,200 chars, 1,796,400 live canonical bytes) removing
+**two** rows — one superseded version and one tombstone — decodes **499** blobs, **1.0× the live
+corpus**, and takes **6.42 s**, to free **4,495 bytes**: it re-read and re-verified ~400 bytes for
+every byte it reclaimed. A `dry_run` decodes **0** blobs in 4 ms, which is the control that the
+counter follows `_rebuild_index()` and not the rows removed, and the same probe reports **0**
+statements against `doc_grams` — the gram index really is untouched by a compaction, as the
+comment in `_rebuild_index` says, so the whole cost is the FTS rebuild's re-read. Nothing about
+the shipped behaviour changed: this is the artifact the next change has to argue against.
+`tests/test_compact_probe.py` is 7 tests (including a no-op rebuild, which drives the count to
+zero) and three mutations of `compact()`/`_rebuild_index` — a dry run that rebuilds, a rebuild
+that reads no blob, a rebuild that touches `doc_grams` — are each red.
+
 **Added:** a short CJK query is answered from an **index**, not a scan — ADR-0024's
 bigram pre-segmentation, the one option the ADR left open. `doc_grams` (schema v3) holds
 every unigram and bigram of the case-folded path, title and text of each document the
