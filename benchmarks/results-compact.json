@@ -1,0 +1,69 @@
+{
+  "dead_rows_per_shape": 2,
+  "metric": "blobs decoded and bytes decoded per live document; doc_grams statements",
+  "probe": "compact",
+  "question": "what does compact() cost \u2014 the change, or the corpus?",
+  "seed": 7,
+  "shapes": [
+    {
+      "blobs_decoded_per_live_document": 1.0,
+      "characters_per_document": 300,
+      "compact": {
+        "blobs_decoded": 49,
+        "blobs_removed": 2,
+        "bytes_decoded": 44100,
+        "bytes_freed": 1664,
+        "doc_grams_statements": 0,
+        "documents_removed": 2,
+        "seconds": 0.3422
+      },
+      "corpus_re_read_ratio": 1.0,
+      "dead_rows_created": 2,
+      "documents_added": 50,
+      "documents_after": 49,
+      "documents_before": 51,
+      "dry_run": {
+        "blobs_decoded": 0,
+        "bytes_decoded": 0,
+        "doc_grams_statements": 0,
+        "documents_removed": 2,
+        "seconds": 0.0044
+      },
+      "live_after": 49,
+      "live_before": 49,
+      "live_canonical_bytes": 44100,
+      "live_documents": 49,
+      "shape": "small"
+    },
+    {
+      "blobs_decoded_per_live_document": 1.0,
+      "characters_per_document": 1200,
+      "compact": {
+        "blobs_decoded": 499,
+        "blobs_removed": 2,
+        "bytes_decoded": 1796400,
+        "bytes_freed": 4495,
+        "doc_grams_statements": 0,
+        "documents_removed": 2,
+        "seconds": 6.4206
+      },
+      "corpus_re_read_ratio": 1.0,
+      "dead_rows_created": 2,
+      "documents_added": 500,
+      "documents_after": 499,
+      "documents_before": 501,
+      "dry_run": {
+        "blobs_decoded": 0,
+        "bytes_decoded": 0,
+        "doc_grams_statements": 0,
+        "documents_removed": 2,
+        "seconds": 0.0042
+      },
+      "live_after": 499,
+      "live_before": 499,
+      "live_canonical_bytes": 1796400,
+      "live_documents": 499,
+      "shape": "named"
+    }
+  ]
+}
