@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""P3.9 — is `compact()`'s index rebuild a REQUIREMENT or a REPAIR?
+
+The question this probe exists to settle, in the words of the work item that named it:
+
+    `add()` already calls `_unindex` on every superseded version and `delete()` on every
+    tombstone, so the FTS rows of the dead documents may already be gone, and the
+    drop-and-recreate may be repair rather than requirement. Measure that — does the index
+    answer the same before and after a compaction whose rebuild is skipped?
+
+`benchmarks/results-compact.json` (the cost side) answers *what the rebuild costs*: 1.0× the
+live corpus is re-decoded to move two rows. This probe answers the other half, and it is a
+different question: **what would skipping it change?** A cost figure alone cannot justify a
+change; a correctness measurement can.
+
+Three scenarios, because `_unindex` is best-effort and the failure path is the one that matters:
+
+===========================  ==================================================================
+`supersede`                  add v1 then v2 of one path — v1 is unindexed inside `add()`
+`delete`                     add then `delete()` — unindexed inside `delete()`
+`blob_lost_then_delete`      the blob is removed out-of-band BEFORE the delete, so
+                             `_unindex` cannot read the text back and its FTS row survives
+===========================  ==================================================================
+
+For each scenario it records the FTS rows that still belong to a dead document, the answers to
+a fixed query set, and the same two things again after (a) a compaction whose rebuild is
+skipped and (b) a compaction whose rebuild runs.
+
+Two facts decide the question, and neither is the row count:
+
+* **the join.** `search()` filters `d.deleted = 0 AND d.superseded = 0` after the FTS lookup, so
+  a stale posting cannot be returned — it can only be *scanned*.
+* **`AUTOINCREMENT`.** `documents.doc_id` is never reused, so a stale FTS rowid can never be
+  adopted by a later live document and answer a query that document does not match. Without
+  that, "the join saves us" would be luck rather than a property.
+
+    python benchmarks/compact_rebuild_probe.py --out benchmarks/results-compact-rebuild.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import platform
+import sqlite3
+import sys
+import tempfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "src"))
+
+from lexora.catalog import FTS_TABLES, Catalog  # noqa: E402
+
+#: Text that names the thing it is for, so a wrong answer is visible in the artifact rather
+#: than only in an assertion. Every dead document contains "zebra"; no live document does.
+LIVE_BODY = ("the yak grazes quietly on the ridge and the wind carries the bell "
+             "across the valley ") * 20
+DEAD_BODY = ("a lonely zebra stands at the water and the heron waits beside it "
+             "until the light goes ") * 20
+
+QUERIES = ("zebra", "yak", "heron", "ridge")
+
+SCENARIOS = ("supersede", "delete", "blob_lost_then_delete")
+
+
+def _all_fts_rowids(catalog: Catalog) -> list[int]:
+    """Every rowid in every FTS table — a contentless table still answers a rowid scan."""
+    found: list[int] = []
+    for table in FTS_TABLES:
+        try:
+            found.extend(r[0] for r in catalog._conn.execute(f"SELECT rowid FROM {table}"))
+        except sqlite3.OperationalError:
+            continue
+    return sorted(found)
+
+
+def _answers(catalog: Catalog) -> dict[str, list[str]]:
+    """The index's answer to each query, as `path@version` — what a user would see."""
+    return {
+        q: sorted(f"{h.path}@{h.version}" for h in catalog.search(q, limit=50))
+        for q in QUERIES
+    }
+
+
+def _build(root: pathlib.Path, scenario: str) -> tuple[Catalog, list[int], str | None]:
+    """Return the catalog, the doc ids that are dead, and the unreadable blob rel (if any)."""
+    catalog = Catalog(root / "db", create=True)
+    catalog.add("keep.txt", LIVE_BODY.encode(), title="Keep")
+    dead = catalog.add("gone.txt", DEAD_BODY.encode(), title="Gone")
+    lost_rel: str | None = None
+
+    if scenario == "supersede":
+        catalog.add("gone.txt", LIVE_BODY.encode(), title="Gone, replaced")
+    elif scenario == "delete":
+        catalog.delete("gone.txt")
+    elif scenario == "blob_lost_then_delete":
+        row = catalog._conn.execute(
+            "SELECT archive_rel FROM blobs WHERE sha256 = ?", (dead.blob_sha256,)
+        ).fetchone()
+        lost_rel = row["archive_rel"]
+        (root / "db" / lost_rel).unlink()
+        catalog.delete("gone.txt")
+    else:  # pragma: no cover - guarded by the CLI's choices
+        raise SystemExit(f"unknown scenario {scenario!r}")
+
+    return catalog, [dead.doc_id], lost_rel
+
+
+def measure(scenario: str, root: pathlib.Path | None = None) -> dict:
+    """Run one scenario and return the four states it passes through."""
+    with tempfile.TemporaryDirectory() as tmp:
+        base = pathlib.Path(root or tmp)
+        catalog, dead_ids, lost_rel = _build(base, scenario)
+        try:
+            before = {
+                "fts_rowids": _all_fts_rowids(catalog),
+                "stale_fts_rowids": [r for r in _all_fts_rowids(catalog) if r in dead_ids],
+                "answers": _answers(catalog),
+            }
+
+            # (a) the change under test: compact, with the rebuild skipped
+            real_rebuild = catalog._rebuild_index
+            catalog._rebuild_index = lambda: {"indexed": 0, "skipped": True}
+            try:
+                skipped_report = catalog.compact()
+            finally:
+                catalog._rebuild_index = real_rebuild
+            skipped = {
+                "fts_rowids": _all_fts_rowids(catalog),
+                "stale_fts_rowids": [r for r in _all_fts_rowids(catalog) if r in dead_ids],
+                "answers": _answers(catalog),
+                "report": skipped_report,
+            }
+
+            # (b) the shipped behaviour: compact, rebuild and all
+            rebuilt = {"indexed": catalog._rebuild_index()["indexed"]}
+            rebuilt.update({
+                "fts_rowids": _all_fts_rowids(catalog),
+                "stale_fts_rowids": [r for r in _all_fts_rowids(catalog) if r in dead_ids],
+                "answers": _answers(catalog),
+            })
+        finally:
+            catalog.close()
+
+    return {
+        "scenario": scenario,
+        "dead_documents": len(dead_ids),
+        "unreadable_blob": lost_rel,
+        "before_compact": before,
+        "after_compact_skipping_rebuild": skipped,
+        "after_compact_with_rebuild": rebuilt,
+        "answers_identical_skip_vs_before": skipped["answers"] == before["answers"],
+        "answers_identical_rebuild_vs_before": rebuilt["answers"] == before["answers"],
+        "answers_identical_skip_vs_rebuild": skipped["answers"] == rebuilt["answers"],
+        "rebuild_removed_rows": len(skipped["stale_fts_rowids"])
+        - len(rebuilt["stale_fts_rowids"]),
+    }
+
+
+def measure_rowid_reuse(root: pathlib.Path | None = None) -> dict:
+    """Is a skipped rebuild still safe once a NEW document is added after it?
+
+    This is the measurement that decides whether `AUTOINCREMENT` is load-bearing or
+    belt-and-braces. A tombstone keeps its `doc_id` until `compact()` deletes the row, so
+    the id cannot be reused while it is still in `documents` — but a compaction removes
+    the row, and a compaction whose rebuild was skipped leaves the posting behind. If the
+    next `add()` took that id, the stale posting would answer for a document that does not
+    contain the word. It does not, because `documents.doc_id` is `AUTOINCREMENT`.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        base = pathlib.Path(root or tmp)
+        catalog, dead_ids, _ = _build(base, "blob_lost_then_delete")
+        try:
+            real_rebuild = catalog._rebuild_index
+            catalog._rebuild_index = lambda: {"indexed": 0, "skipped": True}
+            try:
+                catalog.compact()
+            finally:
+                catalog._rebuild_index = real_rebuild
+            stale = [r for r in _all_fts_rowids(catalog) if r in dead_ids]
+            fresh = catalog.add("later.txt", LIVE_BODY.encode(), title="Later")
+            after = {
+                "new_doc_id": fresh.doc_id,
+                "stale_rowids_before_the_add": stale,
+                "new_doc_id_collides_with_a_stale_rowid": fresh.doc_id in stale,
+                "zebra_answer": [h.path for h in catalog.search("zebra")],
+            }
+        finally:
+            catalog.close()
+    return after
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--out", type=pathlib.Path,
+                        default=pathlib.Path("benchmarks/results-compact-rebuild.json"))
+    args = parser.parse_args(argv)
+
+    scenarios = {name: measure(name) for name in SCENARIOS}
+    payload = {
+        "probe": "compact_rebuild_probe",
+        "question": "is compact()'s index rebuild a requirement or a repair?",
+        "method": (
+            "build a catalog, tombstone documents, then compare the index's answers to a "
+            "fixed query set before compaction, after a compaction whose rebuild is "
+            "skipped, and after a compaction whose rebuild runs"
+        ),
+        "environment": {
+            "python": platform.python_version(),
+            "sqlite": sqlite3.sqlite_version,
+            "platform": platform.platform(),
+        },
+        "queries": list(QUERIES),
+        "scenarios": scenarios,
+        "rowid_reuse_after_a_skipped_rebuild": measure_rowid_reuse(),
+        "conclusion": {
+            "answers_change_when_the_rebuild_is_skipped": any(
+                not s["answers_identical_skip_vs_before"] for s in scenarios.values()
+            ),
+            "stale_rows_survive_when_unindex_cannot_read_the_blob": [
+                name for name, s in scenarios.items()
+                if s["after_compact_skipping_rebuild"]["stale_fts_rowids"]
+            ],
+            "note": (
+                "search() joins on live rows and documents.doc_id is AUTOINCREMENT, so a "
+                "stale posting is unobservable in an answer; it is only scanned, and only "
+                "the rebuild reclaims its bytes"
+            ),
+        },
+    }
+    args.out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(payload["conclusion"], indent=2))
+    print(f"wrote {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

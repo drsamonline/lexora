@@ -49,6 +49,24 @@ asking the index directly; the remaining open work is bigram pre-segmentation.
 opt-in `gui` extra). Four mutations were run — dropping the fallback, dropping the case fold, removing the
 bound, and dropping the `tokenizer='trigram'` filter — and **all four were caught**.
 
+**Measured, and the decision it was blocking is now answerable:** `compact()`'s
+drop-and-recreate of the FTS tables is **repair, not requirement**. `add()` and `delete()`
+already unindex every superseded version and every tombstone, so on the happy path nothing
+is stale for the rebuild to fix; the rebuild is what reclaims a posting whose blob had
+already gone missing when `_unindex` ran (best-effort by design) and what re-verifies every
+live blob. `benchmarks/compact_rebuild_probe.py` settles it the way the work item asked —
+by comparing the index's answers before a compaction, after a compaction whose rebuild is
+skipped, and after one whose rebuild runs, in three scenarios (`supersede`, `delete`,
+`blob_lost_then_delete`): **skipping the rebuild changes no answer in any of them**, while
+the failure path does leave one stale posting that only the rebuild removes. Two properties
+are why a stale posting is unobservable rather than merely unlikely — `search()` joins on
+live rows, and `documents.doc_id` is `AUTOINCREMENT`, so a stale rowid is never adopted by a
+later document (measured: after a skipped rebuild the next `add()` takes id 3, not the stale
+2). `tests/test_compact_rebuild_probe.py` pins both, and **four mutations were run — the
+live-row filter dropped, `_unindex` skipping its FTS delete, the rebuild not dropping its
+tables, and `AUTOINCREMENT` removed — and all four were caught.** The artifact is
+`benchmarks/results-compact-rebuild.json`; the cost half stays in `results-compact.json`.
+
 ## 0.2.0a1 — 2026-11-18
 
 **Alpha: not for production data.** Full notes: [docs/releases/v0.2.0-alpha.1.md](docs/releases/v0.2.0-alpha.1.md). No benchmark numbers are claimed — precondition R5 is still unmet.

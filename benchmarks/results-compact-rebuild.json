@@ -1,0 +1,240 @@
+{
+  "probe": "compact_rebuild_probe",
+  "question": "is compact()'s index rebuild a requirement or a repair?",
+  "method": "build a catalog, tombstone documents, then compare the index's answers to a fixed query set before compaction, after a compaction whose rebuild is skipped, and after a compaction whose rebuild runs",
+  "environment": {
+    "python": "3.12.16",
+    "sqlite": "3.40.1",
+    "platform": "Linux-6.18.0-agentenv-nestedvirt-x86_64-with-glibc2.36"
+  },
+  "queries": [
+    "zebra",
+    "yak",
+    "heron",
+    "ridge"
+  ],
+  "scenarios": {
+    "supersede": {
+      "scenario": "supersede",
+      "dead_documents": 1,
+      "unreadable_blob": null,
+      "before_compact": {
+        "fts_rowids": [
+          1,
+          3
+        ],
+        "stale_fts_rowids": [],
+        "answers": {
+          "zebra": [],
+          "yak": [
+            "gone.txt@2",
+            "keep.txt@1"
+          ],
+          "heron": [],
+          "ridge": [
+            "gone.txt@2",
+            "keep.txt@1"
+          ]
+        }
+      },
+      "after_compact_skipping_rebuild": {
+        "fts_rowids": [
+          1,
+          3
+        ],
+        "stale_fts_rowids": [],
+        "answers": {
+          "zebra": [],
+          "yak": [
+            "gone.txt@2",
+            "keep.txt@1"
+          ],
+          "heron": [],
+          "ridge": [
+            "gone.txt@2",
+            "keep.txt@1"
+          ]
+        },
+        "report": {
+          "documents_removed": 1,
+          "blobs_removed": 1,
+          "bytes_freed": 305,
+          "dry_run": false
+        }
+      },
+      "after_compact_with_rebuild": {
+        "indexed": 2,
+        "fts_rowids": [
+          1,
+          3
+        ],
+        "stale_fts_rowids": [],
+        "answers": {
+          "zebra": [],
+          "yak": [
+            "gone.txt@2",
+            "keep.txt@1"
+          ],
+          "heron": [],
+          "ridge": [
+            "gone.txt@2",
+            "keep.txt@1"
+          ]
+        }
+      },
+      "answers_identical_skip_vs_before": true,
+      "answers_identical_rebuild_vs_before": true,
+      "answers_identical_skip_vs_rebuild": true,
+      "rebuild_removed_rows": 0
+    },
+    "delete": {
+      "scenario": "delete",
+      "dead_documents": 1,
+      "unreadable_blob": null,
+      "before_compact": {
+        "fts_rowids": [
+          1
+        ],
+        "stale_fts_rowids": [],
+        "answers": {
+          "zebra": [],
+          "yak": [
+            "keep.txt@1"
+          ],
+          "heron": [],
+          "ridge": [
+            "keep.txt@1"
+          ]
+        }
+      },
+      "after_compact_skipping_rebuild": {
+        "fts_rowids": [
+          1
+        ],
+        "stale_fts_rowids": [],
+        "answers": {
+          "zebra": [],
+          "yak": [
+            "keep.txt@1"
+          ],
+          "heron": [],
+          "ridge": [
+            "keep.txt@1"
+          ]
+        },
+        "report": {
+          "documents_removed": 1,
+          "blobs_removed": 1,
+          "bytes_freed": 305,
+          "dry_run": false
+        }
+      },
+      "after_compact_with_rebuild": {
+        "indexed": 1,
+        "fts_rowids": [
+          1
+        ],
+        "stale_fts_rowids": [],
+        "answers": {
+          "zebra": [],
+          "yak": [
+            "keep.txt@1"
+          ],
+          "heron": [],
+          "ridge": [
+            "keep.txt@1"
+          ]
+        }
+      },
+      "answers_identical_skip_vs_before": true,
+      "answers_identical_rebuild_vs_before": true,
+      "answers_identical_skip_vs_rebuild": true,
+      "rebuild_removed_rows": 0
+    },
+    "blob_lost_then_delete": {
+      "scenario": "blob_lost_then_delete",
+      "dead_documents": 1,
+      "unreadable_blob": "blobs/22/229f6c2e6774e6c07cdb886c94c91eda7ddf865e3fd7dbdf1d499349e4410cc1.lxz",
+      "before_compact": {
+        "fts_rowids": [
+          1,
+          2
+        ],
+        "stale_fts_rowids": [
+          2
+        ],
+        "answers": {
+          "zebra": [],
+          "yak": [
+            "keep.txt@1"
+          ],
+          "heron": [],
+          "ridge": [
+            "keep.txt@1"
+          ]
+        }
+      },
+      "after_compact_skipping_rebuild": {
+        "fts_rowids": [
+          1,
+          2
+        ],
+        "stale_fts_rowids": [
+          2
+        ],
+        "answers": {
+          "zebra": [],
+          "yak": [
+            "keep.txt@1"
+          ],
+          "heron": [],
+          "ridge": [
+            "keep.txt@1"
+          ]
+        },
+        "report": {
+          "documents_removed": 1,
+          "blobs_removed": 1,
+          "bytes_freed": 0,
+          "dry_run": false
+        }
+      },
+      "after_compact_with_rebuild": {
+        "indexed": 1,
+        "fts_rowids": [
+          1
+        ],
+        "stale_fts_rowids": [],
+        "answers": {
+          "zebra": [],
+          "yak": [
+            "keep.txt@1"
+          ],
+          "heron": [],
+          "ridge": [
+            "keep.txt@1"
+          ]
+        }
+      },
+      "answers_identical_skip_vs_before": true,
+      "answers_identical_rebuild_vs_before": true,
+      "answers_identical_skip_vs_rebuild": true,
+      "rebuild_removed_rows": 1
+    }
+  },
+  "rowid_reuse_after_a_skipped_rebuild": {
+    "new_doc_id": 3,
+    "stale_rowids_before_the_add": [
+      2
+    ],
+    "new_doc_id_collides_with_a_stale_rowid": false,
+    "zebra_answer": []
+  },
+  "conclusion": {
+    "answers_change_when_the_rebuild_is_skipped": false,
+    "stale_rows_survive_when_unindex_cannot_read_the_blob": [
+      "blob_lost_then_delete"
+    ],
+    "note": "search() joins on live rows and documents.doc_id is AUTOINCREMENT, so a stale posting is unobservable in an answer; it is only scanned, and only the rebuild reclaims its bytes"
+  }
+}

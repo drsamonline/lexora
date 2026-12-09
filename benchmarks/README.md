@@ -17,6 +17,8 @@ benchmarks/
   results-level-sweep.json    encode level → speed/size/RAM curve on real prose
   results-r4-{train,validation,heldout}.json   R4 — LEXORA vs baselines, three splits
   results-r4-smoke.json       R4 first cut (12.1 MiB, single split, 2 reps) — kept for history
+  compact_rebuild_probe.py    is compact()'s index rebuild a requirement or a repair?
+  results-compact-rebuild.json  the answer: answers identical with the rebuild skipped, in 3 scenarios
 ```
 
 ## 0. Environment capture (do this first, always)
