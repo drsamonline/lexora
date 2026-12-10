@@ -1114,7 +1114,7 @@ def cmd_db(args) -> int:
                 return EXIT_OK
 
             if args.db_cmd == "compact":
-                report = cat.compact(dry_run=args.dry_run)
+                report = cat.compact(dry_run=args.dry_run, verify=args.verify)
                 print(json.dumps(report, indent=2))
                 return EXIT_OK
 
@@ -1333,6 +1333,9 @@ def build_parser() -> argparse.ArgumentParser:
     d5.add_argument("--root", required=True)
     d5.add_argument("--dry-run", action="store_true",
                     help="report what would be removed without removing it")
+    d5.add_argument("--verify", action="store_true",
+                    help="rebuild the index and re-verify every live blob even when "
+                         "nothing is stale (a store-integrity check)")
 
     d6 = dbs.add_parser("stats", help="documents, bytes, ratio and index overhead")
     d6.add_argument("--root", required=True)

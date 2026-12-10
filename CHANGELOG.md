@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+**Changed:** `compact()` now rebuilds its index only when the rebuild is the one thing
+that can repair something — and says which it did. `benchmarks/results-compact-rebuild.json`
+had already measured that the rebuild is a **repair, not a requirement** (`_unindex`
+removes a document's FTS rows itself on the happy path), but `compact()` still ran it
+unconditionally, which decodes the entire live corpus to prove nothing was broken. It now
+counts stale postings after the removals — FTS rows whose document is no longer live,
+which only the blob-already-gone failure path leaves behind — and rebuilds when that count
+is non-zero **or** when the caller passes `verify=True` (the same rebuild, used
+deliberately as a store-integrity check: it re-verifies every live blob). The report gains
+`stale_postings` (`None` on a dry run, because a dry run removed nothing and so measured
+nothing — not `0`), `index_rebuilt` and `blobs_verified`, so a compaction that verified
+nothing can never be read as one that verified everything. `lexora db compact --verify`
+exposes it. `tests/test_compact_conditional_rebuild.py` adds 5 tests, four mutations red
+(stale count ignored, `verify` ignored, rebuild always run, dry run reporting `0`);
+the suite was **840 passed, 34 failed, 15 skipped** before the change and **845 passed,
+34 failed, 15 skipped** after — the same 34 environment failures on both sides (no
+PySide6 installed, and the egress proxy blocks `test_offline.py`'s no-network assertions).
+
 **Added:** a short CJK query is answered from an **index**, not a scan — ADR-0024's
 bigram pre-segmentation, the one option the ADR left open. `doc_grams` (schema v3) holds
 every unigram and bigram of the case-folded path, title and text of each document the

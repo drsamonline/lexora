@@ -859,11 +859,24 @@ class Catalog:
 
     # -- maintenance -------------------------------------------------------
 
-    def compact(self, *, dry_run: bool = False) -> dict:
+    def compact(self, *, dry_run: bool = False, verify: bool = False) -> dict:
         """Remove superseded/deleted rows and orphan blobs. The only lossy operation.
 
         Reports exactly what it removed, because this is the one call that can destroy
         bytes a user might still want.
+
+        The index rebuild is CONDITIONAL, because it is a repair and not a requirement
+        (`benchmarks/results-compact-rebuild.json`): `_unindex` already removes a
+        document's FTS rows on the happy path, so compacting a healthy store has nothing
+        to repair — while rebuilding anyway decodes every live blob to prove it. The
+        rebuild therefore runs only when it is the one thing that can fix something (the
+        index still holds a row for a document that is no longer live, which is what the
+        blob-already-gone failure path leaves behind) or when the caller asks for it with
+        `verify=True` — the same rebuild, used deliberately as a store-integrity check.
+
+        The report says which of the two happened (`index_rebuilt`, `blobs_verified`), so
+        a compaction that verified nothing can never be read as one that verified
+        everything.
         """
         dead = [
             r["doc_id"]
@@ -916,14 +929,48 @@ class Catalog:
                 except FileNotFoundError:
                     pass
             self._conn.execute("VACUUM")
-            self._rebuild_index()
+            stale = self._stale_posting_count()
+            rebuilt = stale > 0 or verify
+            if rebuilt:
+                self._rebuild_index()
+        else:
+            # A dry run removes nothing, so there is no post-removal index to measure
+            # and nothing to repair: None says "not measured", not "zero found".
+            stale = None
+            rebuilt = False
 
         return {
             "documents_removed": len(dead),
             "blobs_removed": len(orphans),
             "bytes_freed": freed,
             "dry_run": dry_run,
+            "stale_postings": stale,
+            "index_rebuilt": rebuilt,
+            "blobs_verified": rebuilt,
         }
+
+    def _stale_posting_count(self) -> int:
+        """FTS rows whose document is no longer live — the rebuild's only real repair.
+
+        `_unindex` deletes a document's FTS rows itself, so a healthy compaction leaves
+        zero. A row survives only when that delete could not run (the blob was already
+        gone when `_unindex` tried to read it), and then a rebuild is the only thing that
+        removes it.
+        """
+        live = {
+            r["doc_id"] for r in self._conn.execute(
+                "SELECT doc_id FROM documents WHERE deleted = 0 AND superseded = 0"
+            )
+        }
+        stale = 0
+        for table in FTS_TABLES:
+            try:
+                # A contentless FTS5 table still answers a rowid scan.
+                rows = self._conn.execute(f"SELECT rowid FROM {table}").fetchall()
+            except sqlite3.OperationalError:
+                continue
+            stale += sum(1 for r in rows if r["rowid"] not in live)
+        return stale
 
     def _rebuild_index(self) -> dict:
         """Recreate the FTS table from live documents. The "rebuild" mode.
