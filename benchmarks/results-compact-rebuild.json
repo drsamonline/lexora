@@ -1,7 +1,7 @@
 {
   "probe": "compact_rebuild_probe",
   "question": "is compact()'s index rebuild a requirement or a repair?",
-  "method": "build a catalog, tombstone documents, then compare the index's answers to a fixed query set before compaction, after a compaction whose rebuild is skipped, and after a compaction whose rebuild runs",
+  "method": "build a catalog, tombstone documents, then compare the index's answers to a fixed query set before compaction, after a compaction whose rebuild is skipped, and after a compaction whose rebuild runs; then run compact() as shipped, with nothing monkeypatched, and record what its report says it did",
   "environment": {
     "python": "3.12.16",
     "sqlite": "3.40.1",
@@ -59,7 +59,10 @@
           "documents_removed": 1,
           "blobs_removed": 1,
           "bytes_freed": 305,
-          "dry_run": false
+          "dry_run": false,
+          "stale_postings": 0,
+          "index_rebuilt": false,
+          "blobs_verified": false
         }
       },
       "after_compact_with_rebuild": {
@@ -126,7 +129,10 @@
           "documents_removed": 1,
           "blobs_removed": 1,
           "bytes_freed": 305,
-          "dry_run": false
+          "dry_run": false,
+          "stale_postings": 0,
+          "index_rebuilt": false,
+          "blobs_verified": false
         }
       },
       "after_compact_with_rebuild": {
@@ -196,7 +202,10 @@
           "documents_removed": 1,
           "blobs_removed": 1,
           "bytes_freed": 0,
-          "dry_run": false
+          "dry_run": false,
+          "stale_postings": 1,
+          "index_rebuilt": true,
+          "blobs_verified": true
         }
       },
       "after_compact_with_rebuild": {
@@ -222,6 +231,136 @@
       "rebuild_removed_rows": 1
     }
   },
+  "shipped": {
+    "supersede": {
+      "scenario": "supersede",
+      "verify": false,
+      "dead_documents": 1,
+      "live_documents": 2,
+      "unreadable_blob": null,
+      "stale_postings_before_compact": 0,
+      "stale_postings_after_compact": 0,
+      "answers_identical_to_before": true,
+      "index_rebuilt": false,
+      "blobs_verified": false,
+      "report": {
+        "documents_removed": 1,
+        "blobs_removed": 1,
+        "bytes_freed": 305,
+        "dry_run": false,
+        "stale_postings": 0,
+        "index_rebuilt": false,
+        "blobs_verified": false
+      }
+    },
+    "delete": {
+      "scenario": "delete",
+      "verify": false,
+      "dead_documents": 1,
+      "live_documents": 1,
+      "unreadable_blob": null,
+      "stale_postings_before_compact": 0,
+      "stale_postings_after_compact": 0,
+      "answers_identical_to_before": true,
+      "index_rebuilt": false,
+      "blobs_verified": false,
+      "report": {
+        "documents_removed": 1,
+        "blobs_removed": 1,
+        "bytes_freed": 305,
+        "dry_run": false,
+        "stale_postings": 0,
+        "index_rebuilt": false,
+        "blobs_verified": false
+      }
+    },
+    "blob_lost_then_delete": {
+      "scenario": "blob_lost_then_delete",
+      "verify": false,
+      "dead_documents": 1,
+      "live_documents": 1,
+      "unreadable_blob": "blobs/22/229f6c2e6774e6c07cdb886c94c91eda7ddf865e3fd7dbdf1d499349e4410cc1.lxz",
+      "stale_postings_before_compact": 1,
+      "stale_postings_after_compact": 0,
+      "answers_identical_to_before": true,
+      "index_rebuilt": true,
+      "blobs_verified": true,
+      "report": {
+        "documents_removed": 1,
+        "blobs_removed": 1,
+        "bytes_freed": 0,
+        "dry_run": false,
+        "stale_postings": 1,
+        "index_rebuilt": true,
+        "blobs_verified": true
+      }
+    }
+  },
+  "shipped_with_verify": {
+    "supersede": {
+      "scenario": "supersede",
+      "verify": true,
+      "dead_documents": 1,
+      "live_documents": 2,
+      "unreadable_blob": null,
+      "stale_postings_before_compact": 0,
+      "stale_postings_after_compact": 0,
+      "answers_identical_to_before": true,
+      "index_rebuilt": true,
+      "blobs_verified": true,
+      "report": {
+        "documents_removed": 1,
+        "blobs_removed": 1,
+        "bytes_freed": 305,
+        "dry_run": false,
+        "stale_postings": 0,
+        "index_rebuilt": true,
+        "blobs_verified": true
+      }
+    },
+    "delete": {
+      "scenario": "delete",
+      "verify": true,
+      "dead_documents": 1,
+      "live_documents": 1,
+      "unreadable_blob": null,
+      "stale_postings_before_compact": 0,
+      "stale_postings_after_compact": 0,
+      "answers_identical_to_before": true,
+      "index_rebuilt": true,
+      "blobs_verified": true,
+      "report": {
+        "documents_removed": 1,
+        "blobs_removed": 1,
+        "bytes_freed": 305,
+        "dry_run": false,
+        "stale_postings": 0,
+        "index_rebuilt": true,
+        "blobs_verified": true
+      }
+    },
+    "blob_lost_then_delete": {
+      "scenario": "blob_lost_then_delete",
+      "verify": true,
+      "dead_documents": 1,
+      "live_documents": 1,
+      "unreadable_blob": "blobs/22/229f6c2e6774e6c07cdb886c94c91eda7ddf865e3fd7dbdf1d499349e4410cc1.lxz",
+      "stale_postings_before_compact": 1,
+      "stale_postings_after_compact": 0,
+      "answers_identical_to_before": true,
+      "index_rebuilt": true,
+      "blobs_verified": true,
+      "report": {
+        "documents_removed": 1,
+        "blobs_removed": 1,
+        "bytes_freed": 0,
+        "dry_run": false,
+        "stale_postings": 1,
+        "index_rebuilt": true,
+        "blobs_verified": true
+      }
+    }
+  },
   "rowid_reuse_after_a_skipped_rebuild": {
     "new_doc_id": 3,
     "stale_rowids_before_the_add": [
@@ -235,6 +374,15 @@
     "stale_rows_survive_when_unindex_cannot_read_the_blob": [
       "blob_lost_then_delete"
     ],
-    "note": "search() joins on live rows and documents.doc_id is AUTOINCREMENT, so a stale posting is unobservable in an answer; it is only scanned, and only the rebuild reclaims its bytes"
+    "note": "search() joins on live rows and documents.doc_id is AUTOINCREMENT, so a stale posting is unobservable in an answer; it is only scanned, and only the rebuild reclaims its bytes",
+    "shipped_index_rebuilt": {
+      "supersede": false,
+      "delete": false,
+      "blob_lost_then_delete": true
+    },
+    "shipped_answers_change": false,
+    "shipped_leaves_a_stale_posting": [],
+    "the_shipped_policy_matches_the_measurement": true,
+    "verify_rebuilds_every_scenario": true
   }
 }

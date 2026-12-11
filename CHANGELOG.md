@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+**Changed:** the compact-rebuild probe now measures `compact()` **as shipped** instead of
+simulating the skip it was measuring. `benchmarks/compact_rebuild_probe.py` forced
+`_rebuild_index` off with a monkeypatch to answer "would skipping change anything?" — a
+fair counterfactual, but the wrong instrument once `compact()` started rebuilding
+conditionally: a compaction that had gone back to always rebuilding would have left every
+figure in the artifact byte-identical. `measure_shipped()` runs the real `compact()`, with
+nothing patched, and records the report the user sees — `stale_postings`, `index_rebuilt`,
+`blobs_verified` — beside the answers before and after, plus `live_documents`, which is the
+price a rebuild pays in blob decodes. Measured on the three scenarios: `supersede` and
+`delete` report `index_rebuilt: false` and decode **none** of their live blobs, while
+`blob_lost_then_delete` (the one path where `_unindex` could not name the row to delete)
+reports `true` and reclaims it; `verify=True` rebuilds all three, because that is the
+store-integrity check and must not be skipped for being unnecessary. No answer changes in
+any scenario, and the artifact now carries `shipped` and `shipped_with_verify` sections and
+a `the_shipped_policy_matches_the_measurement` flag. `tests/test_compact_rebuild_probe.py`
+grows from 12 to 22 tests; **three mutations were run and each went red on its own test** —
+`rebuilt = True` (the policy ignored), `rebuilt = False` (the repair dropped) and
+`stale = 0` (the measurement faked). Suite **840 passed, 39 failed, 16 skipped** before the
+change and **850 passed, 39 failed, 16 skipped** after — the same 39 environment failures on
+both sides (no PySide6, and the egress proxy blocks `test_offline.py`'s no-network
+assertions); ruff clean on both files.
+
 **Changed:** `compact()` now rebuilds its index only when the rebuild is the one thing
 that can repair something — and says which it did. `benchmarks/results-compact-rebuild.json`
 had already measured that the rebuild is a **repair, not a requirement** (`_unindex`

@@ -35,6 +35,14 @@ Two facts decide the question, and neither is the row count:
   that, "the join saves us" would be luck rather than a property.
 
     python benchmarks/compact_rebuild_probe.py --out benchmarks/results-compact-rebuild.json
+
+**The probe now also measures `compact()` AS SHIPPED, with nothing monkeypatched.** The
+counterfactual below (skip the rebuild, compare the answers) is what justified making the
+rebuild conditional; `measure_shipped()` is what checks that the shipped policy actually
+does it — healthy scenarios must report `index_rebuilt: false` and pay no blob decode, the
+lost-blob scenario must report `true`, and `verify=True` must rebuild even a healthy store.
+Until this existed the probe simulated the skip it was measuring, so a `compact()` that had
+gone back to always rebuilding would have left the artifact looking identical.
 """
 
 from __future__ import annotations
@@ -190,6 +198,55 @@ def measure_rowid_reuse(root: pathlib.Path | None = None) -> dict:
     return after
 
 
+def measure_shipped(
+    scenario: str, *, verify: bool = False, root: pathlib.Path | None = None
+) -> dict:
+    """Run `compact()` **as shipped** — no monkeypatch — and record what its report claims.
+
+    `measure()` above is the counterfactual: it forces the rebuild off to ask what skipping
+    would cost. That answers "is the rebuild required"; it cannot answer "does the shipped
+    code do what the measurement says it may". A `compact()` that rebuilt unconditionally
+    would produce byte-identical counterfactual results, so the policy needed its own
+    measurement rather than a quotation of the old one.
+
+    `live_documents` is recorded because it is the price: a rebuild decodes every live blob,
+    so a healthy compaction that skips it decodes none of them.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        base = pathlib.Path(root or tmp)
+        catalog, dead_ids, lost_rel = _build(base, scenario)
+        try:
+            live = catalog._conn.execute(
+                "SELECT COUNT(*) FROM documents WHERE deleted = 0 AND superseded = 0"
+            ).fetchone()[0]
+            before = {
+                "answers": _answers(catalog),
+                "stale_fts_rowids": [r for r in _all_fts_rowids(catalog) if r in dead_ids],
+            }
+            report = catalog.compact(verify=verify)
+            after = {
+                "answers": _answers(catalog),
+                "stale_fts_rowids": [r for r in _all_fts_rowids(catalog) if r in dead_ids],
+                "fts_rowids": _all_fts_rowids(catalog),
+            }
+        finally:
+            catalog.close()
+
+    return {
+        "scenario": scenario,
+        "verify": verify,
+        "dead_documents": len(dead_ids),
+        "live_documents": live,
+        "unreadable_blob": lost_rel,
+        "stale_postings_before_compact": len(before["stale_fts_rowids"]),
+        "stale_postings_after_compact": len(after["stale_fts_rowids"]),
+        "answers_identical_to_before": after["answers"] == before["answers"],
+        "index_rebuilt": report["index_rebuilt"],
+        "blobs_verified": report["blobs_verified"],
+        "report": report,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=pathlib.Path,
@@ -197,13 +254,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     scenarios = {name: measure(name) for name in SCENARIOS}
+    shipped = {name: measure_shipped(name) for name in SCENARIOS}
+    shipped_verify = {name: measure_shipped(name, verify=True) for name in SCENARIOS}
     payload = {
         "probe": "compact_rebuild_probe",
         "question": "is compact()'s index rebuild a requirement or a repair?",
         "method": (
             "build a catalog, tombstone documents, then compare the index's answers to a "
             "fixed query set before compaction, after a compaction whose rebuild is "
-            "skipped, and after a compaction whose rebuild runs"
+            "skipped, and after a compaction whose rebuild runs; then run compact() as "
+            "shipped, with nothing monkeypatched, and record what its report says it did"
         ),
         "environment": {
             "python": platform.python_version(),
@@ -212,6 +272,8 @@ def main(argv: list[str] | None = None) -> int:
         },
         "queries": list(QUERIES),
         "scenarios": scenarios,
+        "shipped": shipped,
+        "shipped_with_verify": shipped_verify,
         "rowid_reuse_after_a_skipped_rebuild": measure_rowid_reuse(),
         "conclusion": {
             "answers_change_when_the_rebuild_is_skipped": any(
@@ -225,6 +287,23 @@ def main(argv: list[str] | None = None) -> int:
                 "search() joins on live rows and documents.doc_id is AUTOINCREMENT, so a "
                 "stale posting is unobservable in an answer; it is only scanned, and only "
                 "the rebuild reclaims its bytes"
+            ),
+            "shipped_index_rebuilt": {
+                name: s["index_rebuilt"] for name, s in shipped.items()
+            },
+            "shipped_answers_change": any(
+                not s["answers_identical_to_before"] for s in shipped.values()
+            ),
+            "shipped_leaves_a_stale_posting": [
+                name for name, s in shipped.items() if s["stale_postings_after_compact"]
+            ],
+            "the_shipped_policy_matches_the_measurement": all(
+                shipped[name]["index_rebuilt"]
+                == bool(scenarios[name]["after_compact_skipping_rebuild"]["stale_fts_rowids"])
+                for name in SCENARIOS
+            ),
+            "verify_rebuilds_every_scenario": all(
+                s["index_rebuilt"] for s in shipped_verify.values()
             ),
         },
     }

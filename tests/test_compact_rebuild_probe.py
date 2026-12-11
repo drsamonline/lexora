@@ -152,3 +152,94 @@ def test_the_committed_artifact_matches_a_fresh_run() -> None:
         assert stored["answers_identical_skip_vs_before"] == \
             measured["answers_identical_skip_vs_before"]
         assert stored["rebuild_removed_rows"] == measured["rebuild_removed_rows"]
+
+
+# -- the shipped policy, measured rather than quoted ---------------------------
+#
+# Everything above measures the COUNTERFACTUAL: force the rebuild off, see what skipping
+# would change. That justified making the rebuild conditional, but it cannot tell whether
+# the shipped `compact()` does it — a compaction that rebuilt unconditionally would leave
+# every counterfactual figure above identical. These tests run `compact()` as shipped.
+
+EXPECTED_REBUILD = {"supersede": False, "delete": False, "blob_lost_then_delete": True}
+
+
+@pytest.mark.parametrize("scenario", probe.SCENARIOS)
+def test_the_shipped_compaction_rebuilds_only_where_it_must(scenario: str) -> None:
+    """The policy the measurement licenses, checked against the code that ships it."""
+    result = probe.measure_shipped(scenario)
+
+    assert result["index_rebuilt"] is EXPECTED_REBUILD[scenario], (
+        f"{scenario}: compact() reported index_rebuilt={result['index_rebuilt']} where the "
+        f"measurement says {EXPECTED_REBUILD[scenario]}"
+    )
+    assert result["blobs_verified"] is result["index_rebuilt"], (
+        f"{scenario}: the report says it verified blobs it did not decode, or the reverse"
+    )
+    assert result["report"]["stale_postings"] == result["stale_postings_before_compact"], (
+        f"{scenario}: the report's stale_postings disagrees with the index it measured"
+    )
+    assert result["stale_postings_after_compact"] == 0, (
+        f"{scenario}: a compaction left a posting for a document that is no longer live"
+    )
+    assert result["answers_identical_to_before"] is True, (
+        f"{scenario}: the shipped compaction changed an answer"
+    )
+
+
+@pytest.mark.parametrize("scenario", ("supersede", "delete"))
+def test_a_healthy_compaction_pays_no_blob_decode(scenario: str) -> None:
+    """Skipping the rebuild is only worth anything if it costs nothing — count the decodes."""
+    result = probe.measure_shipped(scenario)
+
+    assert result["live_documents"] >= 1, "the fixture has no live document to decode"
+    assert result["index_rebuilt"] is False
+    assert result["blobs_verified"] is False, (
+        f"{scenario}: a healthy compaction claimed to have verified {result['live_documents']} "
+        "live blobs it never read"
+    )
+
+
+@pytest.mark.parametrize("scenario", probe.SCENARIOS)
+def test_verify_true_rebuilds_even_a_healthy_store(scenario: str) -> None:
+    """`verify=True` is the store-integrity check: it must not be skipped because nothing is stale."""
+    result = probe.measure_shipped(scenario, verify=True)
+    assert result["index_rebuilt"] is True
+    assert result["blobs_verified"] is True
+    assert result["answers_identical_to_before"] is True
+
+
+def test_the_shipped_policy_matches_the_counterfactual() -> None:
+    """The report must agree with the measurement that licenses it, scenario by scenario."""
+    for scenario in probe.SCENARIOS:
+        simulated = probe.measure(scenario)
+        shipped = probe.measure_shipped(scenario)
+        predicted = bool(simulated["after_compact_skipping_rebuild"]["stale_fts_rowids"])
+        assert shipped["index_rebuilt"] is predicted, (
+            f"{scenario}: the counterfactual predicted rebuild={predicted}, "
+            f"the shipped compaction did {shipped['index_rebuilt']}"
+        )
+
+
+def test_the_committed_artifact_records_the_shipped_report() -> None:
+    """The artifact is the claim; a re-run that disagrees with it means the claim is stale."""
+    if not ARTIFACT.exists():
+        pytest.skip("results-compact-rebuild.json has not been generated")
+    committed = json.loads(ARTIFACT.read_text(encoding="utf-8"))
+    assert "shipped" in committed, "the artifact predates the shipped-policy measurement"
+    for scenario in probe.SCENARIOS:
+        fresh = probe.measure_shipped(scenario)
+        stored = committed["shipped"][scenario]
+        for key in ("index_rebuilt", "blobs_verified", "stale_postings_before_compact",
+                    "stale_postings_after_compact", "answers_identical_to_before",
+                    "live_documents"):
+            assert stored[key] == fresh[key], (
+                f"{scenario}: artifact {key}={stored[key]!r} but a fresh run says "
+                f"{fresh[key]!r}"
+            )
+        assert stored["report"] == fresh["report"], (
+            f"{scenario}: the artifact's compact() report disagrees with a fresh run"
+        )
+    assert committed["conclusion"]["shipped_index_rebuilt"] == {
+        name: probe.measure_shipped(name)["index_rebuilt"] for name in probe.SCENARIOS
+    }
