@@ -33,7 +33,30 @@ Work proceeds in dated sessions on documentation batches, tracked in [docs/PROGR
 5. Update continuity files at session end: SESSION_LOG (append-only), STATUS, PROGRESS, NEXT_SESSION, CHANGELOG (Unreleased), and docs/index.md if links changed.
 6. Commit. Pushes to the hosted repository require owner-supplied credentials; record push outcomes truthfully (including failures).
 
-There is no test suite, linter, or CI configured yet. Do not add CI workflows or badges until they would actually run and pass (that is Batch E policy, enforced by honesty rule #1 above).
+**There is a test suite and there is CI. There is still no linter.**
+
+This paragraph said "There is no test suite, linter, or CI configured yet" until 2026-12-11.
+Two thirds of that had been false for weeks:
+
+| Claim | Reality (checked 2026-12-11) |
+|---|---|
+| "no test suite" | 52 test modules under `tests/`; `python3 -m pytest -q` reports **716 passed, 13 skipped** (README §Build & test, ~3m 38s, includes the fuzz and interruption suites) |
+| "no CI configured" | `.github/workflows/ci.yml` runs on every push to `main` and on pull requests; it was green on `main` on 2026-11-13 and 2026-11-15 |
+| "no linter" | **still true** — no ruff, flake8, black, isort or mypy configuration exists in `pyproject.toml` or as a config file |
+
+What the suite covers, so nobody re-derives it: byte-exact golden vectors
+(`tests/test_canon_vectors.py`, v001–v009), the canonicalisation invariants
+(`tests/test_canonicalize_invariants.py` — idempotence, untouched alphabet, ASCII passthrough,
+script-safety fuzz, output shape), codec round-trips on real text, the benchmark-claim checker,
+the cleaning audit, CLI and GUI surfaces, and the corpus tooling.
+
+What it does **not** cover: generative property testing. The invariant tests use `random` with
+fixed seeds and hand-written cases, so a failure is reproducible but never shrunk to a minimal
+input. Hypothesis strategies would add shrinking; nothing else here needs it.
+
+The honesty rule above still applies, and it is why this correction matters: a contributor who
+read this paragraph would not have run the suite, and a maintainer who trusted it might have
+added a second CI file.
 
 ## Branching and pull requests
 
