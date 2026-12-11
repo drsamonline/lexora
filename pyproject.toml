@@ -23,6 +23,10 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8",
+    # Generative property tests for the canonicaliser (tests/test_canonicalize_properties.py).
+    # They found two real BOM defects on 2026-12-11 that the hand-written invariant suite
+    # could not reach: a BOM exposed by soft-hyphen removal, and a run of two BOMs.
+    "hypothesis>=6",
     # Benchmark-only: PPMd as a comparison baseline (docs/ECOSYSTEM_REVIEW_2026-11-08.md).
     # Not a runtime dependency — the harness imports it, the product never does.
     "py7zr>=1.0,<2",

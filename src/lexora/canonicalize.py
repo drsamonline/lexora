@@ -81,7 +81,15 @@ def _detect_and_decode(raw: bytes, declared_encoding: str | None) -> str:
 
 
 def _strip_bom(text: str) -> str:
-    return text[1:] if text.startswith("\ufeff") else text
+    """Remove every leading U+FEFF, not just one.
+
+    A single strip was not enough: the generative property tests found "\xad\ufeff\ufeff"
+    on 2026-12-11 — a soft hyphen followed by TWO BOMs, which is what a sloppy concatenation
+    of two files produces. CAN-R05 deletes the soft hyphen, leaving two BOMs at the start;
+    stripping one still left a BOM as the first character of the output, which REQ-CAN-002
+    forbids. A run of leading BOMs is not a character to keep, it is damage to remove.
+    """
+    return text.lstrip("\ufeff")
 
 
 def _decode_failure(exc: UnicodeDecodeError, mode: str, declared: str | None) -> CanonicalizationError:
@@ -113,6 +121,16 @@ def canonicalize(raw: bytes, *, declared_encoding: str | None = None) -> bytes:
 
     # CAN-R05: remove soft hyphens. Safe for all scripts (no combining effect).
     text = text.replace("\u00ad", "")
+
+    # Strip a leading BOM AGAIN, because removing U+00AD can expose one.
+    #
+    # Found by a generative property test on 2026-12-11 with the two-character input
+    # "\xad\ufeff": the BOM is not leading at decode time (a soft hyphen is in front of
+    # it), so _strip_bom does not fire; CAN-R05 then deletes the soft hyphen and the BOM
+    # becomes the first character of the output. That violated REQ-CAN-002 ("UTF-8 without
+    # BOM") and broke REQ-CAN-001: canonicalise twice returned a different answer, because
+    # the second pass saw a leading BOM and stripped it.
+    text = _strip_bom(text)
 
     return text.encode("utf-8")  # canonical form: UTF-8, no BOM (REQ-CAN-002)
 
@@ -193,18 +211,30 @@ def canonicalize_stream(src, dst, *, declared_encoding: str | None = None,
 
     def process(text: str) -> str:
         """Strip one leading BOM if still pending, then apply CAN-R02 and CAN-R05,
-        holding back a trailing CR so a CRLF split across chunks still collapses."""
+        holding back a trailing CR so a CRLF split across chunks still collapses.
+
+        The BOM is stripped TWICE on purpose. The first strip happens before the rules, so
+        a BOM at the start of the document never reaches them. The second happens after
+        CAN-R05, because removing a soft hyphen can make a BOM leading that was not
+        leading before ("\xad\ufeff" is the two-character case) — and a leading BOM in the
+        output breaks both REQ-CAN-002 and idempotence. The second strip is guarded by
+        `strip_bom`, which stays true until the first character has actually been emitted,
+        so it can only ever touch the start of the document.
+        """
         nonlocal carry, strip_bom
         text = carry + text
         carry = ""
         if strip_bom and text:
             if text.startswith("\ufeff"):
                 text = text[1:]
-            strip_bom = False
         if text.endswith("\r"):
             text, carry = text[:-1], "\r"
         text = text.replace("\r\n", "\n").replace("\r", "\n")
-        return text.replace("\u00ad", "")
+        text = text.replace("\u00ad", "")
+        if strip_bom and text:
+            text = _strip_bom(text)
+            strip_bom = False
+        return text
 
     while True:
         raw = src.read(chunk_size)
