@@ -106,8 +106,8 @@ later document (measured: after a skipped rebuild the next `add()` takes id 3, n
 live-row filter dropped, `_unindex` skipping its FTS delete, the rebuild not dropping its
 tables, and `AUTOINCREMENT` removed — and all four were caught.** The artifact is
 `benchmarks/results-compact-rebuild.json`. The cost half is measured in the same artifact now
-(`blob_decodes` per scenario): the `results-compact.json` this note used to point at is not in
-the tree and never was.
+(`blob_decodes` per scenario): the `results-compact.json` this note used to point at is
+produced by PR #73, which is still open, so there is no such file in the tree.
 
 ## 0.2.0a1 — 2026-11-18
 

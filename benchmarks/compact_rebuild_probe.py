@@ -10,9 +10,10 @@ The question this probe exists to settle, in the words of the work item that nam
 
 What the rebuild **costs** is measured here too, in the same run: one verified blob read per
 live document, because a rebuild re-decodes the whole live corpus to repair two rows.
-(`benchmarks/results-compact.json` used to be cited for that figure; the file is not in the
-tree and never was, so the figure is now measured rather than quoted — `blob_decodes` per
-scenario, and the healthy path's count is zero.) This probe answers the other half, and it is
+(`benchmarks/results-compact.json` used to be cited for that figure. It is produced by
+PR #73, which is still open, so there is no such file in the tree to read — the figure is
+now measured here instead of quoted: `blob_decodes` per scenario, and the healthy path's
+count is zero.) This probe answers the other half, and it is
 a different question: **what would skipping it change?** A cost figure alone cannot justify a
 change; a correctness measurement can.
 

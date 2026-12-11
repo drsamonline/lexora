@@ -2,7 +2,7 @@
 
 What the rebuild **costs** is measured here too — one verified blob read per live document —
 because the artifact this file used to cite for that figure (`benchmarks/results-compact.json`)
-is not in the tree and never was. This file is about the other half of the decision, which is
+is produced by PR #73 and is not in the tree while that PR is open. This file is about the other half of the decision, which is
 not a timing: what would **skipping** it change? The answer is in `benchmarks/results-compact-rebuild.json`, and these
 tests are what keep the answer true — a measurement nobody re-checks is a claim with a date on
 it, which is exactly what this project's benchmark rule forbids.
