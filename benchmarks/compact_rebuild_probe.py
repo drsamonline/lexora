@@ -8,9 +8,12 @@ The question this probe exists to settle, in the words of the work item that nam
     drop-and-recreate may be repair rather than requirement. Measure that — does the index
     answer the same before and after a compaction whose rebuild is skipped?
 
-`benchmarks/results-compact.json` (the cost side) answers *what the rebuild costs*: 1.0× the
-live corpus is re-decoded to move two rows. This probe answers the other half, and it is a
-different question: **what would skipping it change?** A cost figure alone cannot justify a
+What the rebuild **costs** is measured here too, in the same run: one verified blob read per
+live document, because a rebuild re-decodes the whole live corpus to repair two rows.
+(`benchmarks/results-compact.json` used to be cited for that figure; the file is not in the
+tree and never was, so the figure is now measured rather than quoted — `blob_decodes` per
+scenario, and the healthy path's count is zero.) This probe answers the other half, and it is
+a different question: **what would skipping it change?** A cost figure alone cannot justify a
 change; a correctness measurement can.
 
 Three scenarios, because `_unindex` is best-effort and the failure path is the one that matters:
@@ -223,7 +226,21 @@ def measure_shipped(
                 "answers": _answers(catalog),
                 "stale_fts_rowids": [r for r in _all_fts_rowids(catalog) if r in dead_ids],
             }
-            report = catalog.compact(verify=verify)
+            # The cost of a rebuild is one verified blob read per live document. Count the
+            # reads the compaction actually makes rather than quoting a figure from an
+            # artifact that is not in the tree: instrument the reader, do not stub it.
+            reads: list[str] = []
+            real_read = Catalog._read_verified_blob
+
+            def counting(self, sha, rel):  # noqa: ANN001 - mirrors the private signature
+                reads.append(sha)
+                return real_read(self, sha, rel)
+
+            Catalog._read_verified_blob = counting
+            try:
+                report = catalog.compact(verify=verify)
+            finally:
+                Catalog._read_verified_blob = real_read
             after = {
                 "answers": _answers(catalog),
                 "stale_fts_rowids": [r for r in _all_fts_rowids(catalog) if r in dead_ids],
@@ -243,6 +260,7 @@ def measure_shipped(
         "answers_identical_to_before": after["answers"] == before["answers"],
         "index_rebuilt": report["index_rebuilt"],
         "blobs_verified": report["blobs_verified"],
+        "blob_decodes": len(reads),
         "report": report,
     }
 

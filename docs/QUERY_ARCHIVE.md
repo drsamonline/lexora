@@ -108,13 +108,20 @@ Metadata is stored as JSON per document, so any field you pass to `--meta` is fi
 | add a document | `db add` | new blob + new row |
 | edit a document | `db add` again with the same `--path` | **new version**; the old row is marked superseded and drops out of every query immediately |
 | remove a document | `db delete --root DIR PATH` | tombstone; it disappears from `get` and `search`, bytes still on disk |
-| reclaim space | `db compact --root DIR` | removes superseded/deleted rows and orphaned blobs, then **rebuilds the index** |
+| reclaim space | `db compact --root DIR` | removes superseded/deleted rows and orphaned blobs, then **rebuilds the index only if the index is stale** |
 | check before reclaiming | `db compact --dry-run` | reports what *would* be removed, changes nothing |
 
 `compact` is the only operation that destroys bytes, so it reports exactly what it
-removed (`documents_removed`, `blobs_removed`, `bytes_freed`). It also re-verifies every
-live document as it rebuilds the index — a compaction that succeeds is evidence the
-archive is intact.
+removed (`documents_removed`, `blobs_removed`, `bytes_freed`). The index rebuild is
+**conditional**: `add` and `delete` already unindex every superseded version and every
+tombstone, so a healthy compaction has nothing to repair, and rebuilding anyway re-decodes
+every live blob to prove it. `compact` therefore counts stale postings — FTS rows whose
+document is no longer live, which only the blob-already-gone path leaves behind — and
+rebuilds when that count is non-zero. The report says which happened (`stale_postings`,
+`index_rebuilt`, `blobs_verified`), so a compaction that verified nothing can never be read
+as one that verified everything. Pass `--verify` to rebuild and re-verify every live blob
+anyway: that is the store-integrity check, and it is the only call that catches a corrupt
+live blob.
 
 ## Guarantees
 

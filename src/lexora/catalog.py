@@ -341,9 +341,9 @@ class Catalog:
 
         Contentless tables cannot `DELETE`; FTS5 requires the original column values
         back, which is why the body is decoded from its blob here. Callers treat this
-        as best-effort: a stale index row is harmless (search joins on live rows and
-        `compact()` rebuilds the index outright), whereas failing an `add` because an
-        old blob went missing would not be.
+        as best-effort: a stale index row is harmless (search joins on live rows, and the
+        row itself is what makes `compact()` see a stale posting and rebuild), whereas
+        failing an `add` because an old blob went missing would not be.
         """
         table = self._table_for(tokenizer)
         self._conn.execute(
@@ -473,7 +473,8 @@ class Catalog:
             body = self._read_verified_blob(sha, rel).decode("utf-8", "replace")
             self._fts_delete(doc_id, path, title, body, tokenizer)
         except (CatalogError, sqlite3.Error):
-            # Leave the row; `compact()` rebuilds the index from live documents.
+            # Leave the row: it is exactly what `compact()` counts as a stale posting, and
+            # that count is what makes the compaction rebuild the index from live documents.
             pass
 
     def _blob_path(self, sha: str) -> Path:

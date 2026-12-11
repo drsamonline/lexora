@@ -1,8 +1,9 @@
 """The compact-rebuild probe, and the claim it is allowed to make.
 
-`benchmarks/results-compact.json` says what the rebuild **costs** (1.0× the live corpus to move
-two rows). This file is about the other half of the decision, which is not a timing: what would
-**skipping** it change? The answer is in `benchmarks/results-compact-rebuild.json`, and these
+What the rebuild **costs** is measured here too — one verified blob read per live document —
+because the artifact this file used to cite for that figure (`benchmarks/results-compact.json`)
+is not in the tree and never was. This file is about the other half of the decision, which is
+not a timing: what would **skipping** it change? The answer is in `benchmarks/results-compact-rebuild.json`, and these
 tests are what keep the answer true — a measurement nobody re-checks is a claim with a date on
 it, which is exactly what this project's benchmark rule forbids.
 
@@ -209,6 +210,26 @@ def test_verify_true_rebuilds_even_a_healthy_store(scenario: str) -> None:
     assert result["answers_identical_to_before"] is True
 
 
+@pytest.mark.parametrize("scenario", probe.SCENARIOS)
+def test_the_cost_of_a_rebuild_is_one_read_per_live_document(scenario: str) -> None:
+    """The cost side, measured rather than quoted: a rebuild re-decodes the live corpus.
+
+    `blob_decodes` counts the verified reads the compaction actually makes, so the figure
+    cannot drift from the behaviour — and the healthy path's count is what skipping buys.
+    """
+    plain = probe.measure_shipped(scenario)
+    verified = probe.measure_shipped(scenario, verify=True)
+
+    assert plain["blob_decodes"] == (plain["live_documents"] if plain["index_rebuilt"] else 0), (
+        f"{scenario}: a compaction that rebuilt decoded {plain['blob_decodes']} blobs for "
+        f"{plain['live_documents']} live documents"
+    )
+    assert verified["blob_decodes"] == verified["live_documents"], (
+        f"{scenario}: verify=True decoded {verified['blob_decodes']} blobs for "
+        f"{verified['live_documents']} live documents"
+    )
+
+
 def test_the_shipped_policy_matches_the_counterfactual() -> None:
     """The report must agree with the measurement that licenses it, scenario by scenario."""
     for scenario in probe.SCENARIOS:
@@ -232,7 +253,7 @@ def test_the_committed_artifact_records_the_shipped_report() -> None:
         stored = committed["shipped"][scenario]
         for key in ("index_rebuilt", "blobs_verified", "stale_postings_before_compact",
                     "stale_postings_after_compact", "answers_identical_to_before",
-                    "live_documents"):
+                    "live_documents", "blob_decodes"):
             assert stored[key] == fresh[key], (
                 f"{scenario}: artifact {key}={stored[key]!r} but a fresh run says "
                 f"{fresh[key]!r}"

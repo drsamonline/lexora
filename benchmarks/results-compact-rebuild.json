@@ -243,6 +243,7 @@
       "answers_identical_to_before": true,
       "index_rebuilt": false,
       "blobs_verified": false,
+      "blob_decodes": 0,
       "report": {
         "documents_removed": 1,
         "blobs_removed": 1,
@@ -264,6 +265,7 @@
       "answers_identical_to_before": true,
       "index_rebuilt": false,
       "blobs_verified": false,
+      "blob_decodes": 0,
       "report": {
         "documents_removed": 1,
         "blobs_removed": 1,
@@ -285,6 +287,7 @@
       "answers_identical_to_before": true,
       "index_rebuilt": true,
       "blobs_verified": true,
+      "blob_decodes": 1,
       "report": {
         "documents_removed": 1,
         "blobs_removed": 1,
@@ -308,6 +311,7 @@
       "answers_identical_to_before": true,
       "index_rebuilt": true,
       "blobs_verified": true,
+      "blob_decodes": 2,
       "report": {
         "documents_removed": 1,
         "blobs_removed": 1,
@@ -329,6 +333,7 @@
       "answers_identical_to_before": true,
       "index_rebuilt": true,
       "blobs_verified": true,
+      "blob_decodes": 1,
       "report": {
         "documents_removed": 1,
         "blobs_removed": 1,
@@ -350,6 +355,7 @@
       "answers_identical_to_before": true,
       "index_rebuilt": true,
       "blobs_verified": true,
+      "blob_decodes": 1,
       "report": {
         "documents_removed": 1,
         "blobs_removed": 1,
