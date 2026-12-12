@@ -375,6 +375,28 @@
     "new_doc_id_collides_with_a_stale_rowid": false,
     "zebra_answer": []
   },
+  "grams_walk": {
+    "sizes": {
+      "2": {
+        "grams_in_table": 196,
+        "target_grams": 60,
+        "plan": "(3, 0, 0, 'SEARCH doc_grams USING COVERING INDEX doc_grams_by_doc (doc_id=?)')",
+        "vm_steps": 4,
+        "uses_an_index": true
+      },
+      "16": {
+        "grams_in_table": 1159,
+        "target_grams": 60,
+        "plan": "(3, 0, 0, 'SEARCH doc_grams USING COVERING INDEX doc_grams_by_doc (doc_id=?)')",
+        "vm_steps": 4,
+        "uses_an_index": true
+      }
+    },
+    "corpus_ratio": 5.91,
+    "walk_ratio": 1.0,
+    "the_walk_is_bounded_by_the_document": true,
+    "note": "vm_steps is SQLite's own work for the shipped DELETE, counted by a progress handler and rolled back; the bound the walk should have is target_grams, which does not change between the two corpora"
+  },
   "conclusion": {
     "answers_change_when_the_rebuild_is_skipped": false,
     "stale_rows_survive_when_unindex_cannot_read_the_blob": [
@@ -389,6 +411,7 @@
     "shipped_answers_change": false,
     "shipped_leaves_a_stale_posting": [],
     "the_shipped_policy_matches_the_measurement": true,
-    "verify_rebuilds_every_scenario": true
+    "verify_rebuilds_every_scenario": true,
+    "grams_walk_is_bounded_by_the_document": true
   }
 }

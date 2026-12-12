@@ -107,7 +107,7 @@ Metadata is stored as JSON per document, so any field you pass to `--meta` is fi
 |---|---|---|
 | add a document | `db add` | new blob + new row |
 | edit a document | `db add` again with the same `--path` | **new version**; the old row is marked superseded and drops out of every query immediately |
-| remove a document | `db delete --root DIR PATH` | tombstone; it disappears from `get` and `search`, bytes still on disk |
+| remove a document | `db delete --root DIR PATH` | tombstone; it disappears from `get` and `search`, bytes still on disk. Its index rows go with it, and that walk is bounded by the document, not by the archive |
 | reclaim space | `db compact --root DIR` | removes superseded/deleted rows and orphaned blobs, then **rebuilds the index only if the index is stale** |
 | check before reclaiming | `db compact --dry-run` | reports what *would* be removed, changes nothing |
 
@@ -140,6 +140,11 @@ live blob.
   fix is `.lxdb` (ADR-0010/ADR-0013), not a tuning knob.
 - **Compaction is O(archive)**: it decodes every live document to rebuild the index.
   Schedule it, do not run it casually.
+- **`doc_grams` carries one index of its own.** The table is keyed gram-first, so a delete
+  filtered on `doc_id` cannot use that key; `doc_grams_by_doc` is what keeps a delete — and
+  therefore every re-`add` of an existing path — proportional to the document rather than to
+  the archive (ADR-0028). It costs one index entry per gram row, which is the price of not
+  walking the table on every edit.
 - **Not a transactional database.** No concurrent writers, no row-level locking, no
   isolation levels. Single process, one writer, many readers.
 - **Write speed follows the codec.** With `--codec ziptastic` (≈0.5 MB/s) this is an

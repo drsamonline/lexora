@@ -126,6 +126,25 @@ GRAM_SCHEMA = (
     " doc_id INTEGER NOT NULL,"
     " PRIMARY KEY (gram, doc_id)) WITHOUT ROWID"
 )
+
+#: The one index `doc_grams` needs that its primary key cannot provide. The table is keyed
+#: gram-first (`PRIMARY KEY (gram, doc_id)`, `WITHOUT ROWID`), which is right for every
+#: query — they all ask "which documents hold this gram" — and wrong for the one write that
+#: filters on the second key column: `_grams_delete`'s `DELETE ... WHERE doc_id = ?`.
+#: Measured on the v3 shape before this existed: the statement planned as `SCAN doc_grams`,
+#: and its work grew with the CORPUS rather than with the document — 7 SQLite VM steps on a
+#: 192-row table against 35 on 1,127 rows, for the same 60-gram document. With the index it
+#: plans as `SEARCH doc_grams USING COVERING INDEX doc_grams_by_doc (doc_id=?)` and measures
+#: 4 VM steps at both sizes. The numbers are in `benchmarks/results-compact-rebuild.json`
+#: (`grams_walk`) and the decision is ADR-0028.
+GRAM_DOC_INDEX_SCHEMA = (
+    "CREATE INDEX IF NOT EXISTS doc_grams_by_doc ON doc_grams(doc_id)"
+)
+
+#: The statement `_grams_delete` runs, named so that a test can plan the statement the code
+#: actually ships rather than a copy of it. A test that planned its own copy of the SQL would
+#: stay green if the shipped one changed.
+GRAMS_DELETE_SQL = "DELETE FROM doc_grams WHERE doc_id = ?"
 INDEX_NAME = "catalog.sqlite"
 BLOB_DIR = "blobs"
 
@@ -255,6 +274,7 @@ class Catalog:
                 """
             )
             self._conn.execute(GRAM_SCHEMA)
+            self._conn.execute(GRAM_DOC_INDEX_SCHEMA)
             self._migrate()
             self._conn.execute(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)",
@@ -303,7 +323,15 @@ class Catalog:
                 # on open — the same rule the tokenizer column follows: a migration
                 # that made a user re-ingest their documents would not be a migration.
                 self._conn.execute(GRAM_SCHEMA)
+                self._conn.execute(GRAM_DOC_INDEX_SCHEMA)
                 self._backfill_grams()
+            # ADR-0028: the delete's index, on every open and not only on create. A v3
+            # catalog already holds the table and its rows, so there is no data to rewrite
+            # and no reason to make the owner re-ingest: `CREATE INDEX IF NOT EXISTS`
+            # builds it once, here, and is a no-op after that. It is deliberately NOT a
+            # schema version bump — the shape of the rows did not change, and a version
+            # that says "v4" for an index nobody has to act on would be a lie about cost.
+            self._conn.execute(GRAM_DOC_INDEX_SCHEMA)
             # The version is part of the migration, not a cosmetic stamp: a catalog
             # that has the v2 shape and says v1 is a catalog nobody can reason about.
             self._conn.execute(
@@ -385,7 +413,8 @@ class Catalog:
         )
 
     def _grams_delete(self, doc_id: int) -> None:
-        self._conn.execute("DELETE FROM doc_grams WHERE doc_id = ?", (doc_id,))
+        """Drop one document's grams. Bounded by that document's own rows — see ADR-0028."""
+        self._conn.execute(GRAMS_DELETE_SQL, (doc_id,))
 
     def _gram_rowids(self, folded: str) -> set[int]:
         """Documents holding `folded` as a gram. Exact for a needle of length 1 or 2."""

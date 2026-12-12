@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+**Fixed:** deleting a document no longer walks the whole `doc_grams` table. `doc_grams` is
+keyed gram-first (`PRIMARY KEY (gram, doc_id)`, `WITHOUT ROWID`) — right for every query,
+wrong for the one write that filters on `doc_id`, so `_grams_delete`'s
+`DELETE ... WHERE doc_id = ?` planned as `SCAN doc_grams` and its cost was the size of the
+archive rather than of the document. `_unindex` calls it for every superseded version and
+every tombstone, so `add()` on an existing path paid it too. Measured before changing it
+(PR #73 named the call, `_grams_delete_scan`, and nothing had measured it): **7 SQLite VM
+steps on a 192-row table against 35 on 1,127 rows, for the same 60-gram document** — a 5.9×
+corpus, 5× the work. One index, `doc_grams_by_doc`, makes the statement plan as
+`SEARCH doc_grams USING COVERING INDEX doc_grams_by_doc (doc_id=?)` and spend **4 VM steps
+at both corpus sizes**. It is created at `_create_schema()` and again, unconditionally, in
+`_migrate()`, so an archive made before it gains it on the next open with nothing to
+re-ingest; **the schema version stays 3**, because an index is not a version.
+`benchmarks/compact_rebuild_probe.py` gains `measure_grams_walk()` and the artifact a
+`grams_walk` section (`grams_in_table`, `target_grams`, `plan`, `vm_steps` per corpus);
+`tests/test_grams_delete_scan.py` adds 11 tests, **five mutations run and each red on its
+own test** — no index (7 tests), `... OR 1` (7), a no-op `_grams_delete` (1), index only on
+create (1), the measurement reporting the table's count where the document's belongs (4).
+ADR-0028. Suite **853 passed / 39 failed / 16 skipped** before and **864 passed / 39 failed /
+16 skipped** after, the same 39 environment failures on both sides (no PySide6, and the
+egress proxy blocks `test_offline.py`); ruff clean on the new test file.
+
 **Changed:** the compact-rebuild probe now measures `compact()` **as shipped** instead of
 simulating the skip it was measuring. `benchmarks/compact_rebuild_probe.py` forced
 `_rebuild_index` off with a monkeypatch to answer "would skipping change anything?" — a

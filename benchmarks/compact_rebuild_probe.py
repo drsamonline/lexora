@@ -61,7 +61,7 @@ import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "src"))
 
-from lexora.catalog import FTS_TABLES, Catalog  # noqa: E402
+from lexora.catalog import FTS_TABLES, GRAMS_DELETE_SQL, Catalog  # noqa: E402
 
 #: Text that names the thing it is for, so a wrong answer is visible in the artifact rather
 #: than only in an assertion. Every dead document contains "zebra"; no live document does.
@@ -73,6 +73,103 @@ DEAD_BODY = ("a lonely zebra stands at the water and the heron waits beside it "
 QUERIES = ("zebra", "yak", "heron", "ridge")
 
 SCENARIOS = ("supersede", "delete", "blob_lost_then_delete")
+
+#: The corpus sizes the gram walk is measured at. Two, not one: a cost that grows with the
+#: CORPUS can only be seen against a second corpus, and one number on its own cannot say
+#: whether it is bounded by the document or by the table.
+GRAM_WALK_SIZES = (2, 16)
+GRAM_TARGET_BODY = ("hello world target document body text here ") * 5
+GRAM_FILLER_BODY = "filler {i} alpha beta gamma delta epsilon zeta eta theta "
+
+
+def measure_grams_walk(root: pathlib.Path | None = None) -> dict:
+    """Is `_grams_delete`'s walk bounded by the document, or by the whole table?
+
+    `doc_grams` is keyed gram-first (`WITHOUT ROWID`, `PRIMARY KEY (gram, doc_id)`), which
+    is right for every query and wrong for the one write that filters on `doc_id`. PR #73
+    named the call; nothing had measured it. This builds the same target document beside
+    two corpora, 2 and 16 fillers, and records for each:
+
+    * `grams_in_table` — every row the table holds, so the corpus size is visible;
+    * `target_grams` — the rows the deleted document owns, which is the bound the walk
+      SHOULD have;
+    * `plan` — what SQLite says it will do, `SCAN doc_grams` or `SEARCH ... USING INDEX`;
+    * `vm_steps` — SQLite VM steps the statement spends, counted by a progress handler.
+      Deterministic for one statement over one database, so it can be compared rather
+      than averaged, and it is the same figure whether the box is busy or idle.
+
+The statement is run inside a savepoint that is rolled back, so the measurement does not
+change what is measured, and it is the shipped statement (`GRAMS_DELETE_SQL`) rather than a
+copy of it. A measurement that cannot go red is not evidence: the test that reads this
+artifact asserts the walk stays proportional to the document's own grams, and dropping the
+index turns it red.
+    """
+    sizes: dict[str, dict] = {}
+    for fillers in GRAM_WALK_SIZES:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(root or tmp) / f"fillers-{fillers}"
+            catalog = Catalog(base / "db", create=True)
+            try:
+                catalog.add("target.txt", GRAM_TARGET_BODY.encode(), title="Target",
+                            tokenizer="trigram")
+                target_id = catalog._conn.execute(
+                    "SELECT doc_id FROM documents WHERE path = 'target.txt'"
+                ).fetchone()[0]
+                for i in range(fillers):
+                    catalog.add(f"filler-{i}.txt",
+                                (GRAM_FILLER_BODY.format(i=i) * 3).encode(),
+                                title=f"Filler {i}", tokenizer="trigram")
+                sizes[str(fillers)] = _measure_one_grams_delete(catalog, target_id)
+            finally:
+                catalog.close()
+
+    small, large = (sizes[str(n)] for n in GRAM_WALK_SIZES)
+    corpus_ratio = large["grams_in_table"] / max(small["grams_in_table"], 1)
+    walk_ratio = large["vm_steps"] / max(small["vm_steps"], 1)
+    return {
+        "sizes": sizes,
+        "corpus_ratio": round(corpus_ratio, 2),
+        "walk_ratio": round(walk_ratio, 2),
+        "the_walk_is_bounded_by_the_document": corpus_ratio > 3 and walk_ratio < 1.5,
+        "note": (
+            "vm_steps is SQLite's own work for the shipped DELETE, counted by a progress "
+            "handler and rolled back; the bound the walk should have is target_grams, "
+            "which does not change between the two corpora"
+        ),
+    }
+
+
+def _measure_one_grams_delete(catalog: Catalog, doc_id: int) -> dict:
+    """One corpus: what the delete plans to do, and how much work it actually spends."""
+    plan = " | ".join(
+        str(tuple(row))
+        for row in catalog._conn.execute("EXPLAIN QUERY PLAN " + GRAMS_DELETE_SQL, (doc_id,))
+    )
+    ticks = [0]
+
+    def count() -> int:
+        ticks[0] += 1
+        return 0
+
+    catalog._conn.set_progress_handler(count, 100)
+    try:
+        catalog._conn.execute("SAVEPOINT grams_walk")
+        catalog._conn.execute(GRAMS_DELETE_SQL, (doc_id,))
+        catalog._conn.execute("ROLLBACK TO grams_walk")
+        catalog._conn.execute("RELEASE grams_walk")
+    finally:
+        catalog._conn.set_progress_handler(None, 0)
+    return {
+        "grams_in_table": catalog._conn.execute(
+            "SELECT COUNT(*) FROM doc_grams"
+        ).fetchone()[0],
+        "target_grams": catalog._conn.execute(
+            "SELECT COUNT(*) FROM doc_grams WHERE doc_id = ?", (doc_id,)
+        ).fetchone()[0],
+        "plan": plan,
+        "vm_steps": ticks[0],
+        "uses_an_index": "SEARCH" in plan and "SCAN doc_grams" not in plan,
+    }
 
 
 def _all_fts_rowids(catalog: Catalog) -> list[int]:
@@ -275,6 +372,7 @@ def main(argv: list[str] | None = None) -> int:
     scenarios = {name: measure(name) for name in SCENARIOS}
     shipped = {name: measure_shipped(name) for name in SCENARIOS}
     shipped_verify = {name: measure_shipped(name, verify=True) for name in SCENARIOS}
+    grams_walk = measure_grams_walk()
     payload = {
         "probe": "compact_rebuild_probe",
         "question": "is compact()'s index rebuild a requirement or a repair?",
@@ -294,6 +392,7 @@ def main(argv: list[str] | None = None) -> int:
         "shipped": shipped,
         "shipped_with_verify": shipped_verify,
         "rowid_reuse_after_a_skipped_rebuild": measure_rowid_reuse(),
+        "grams_walk": grams_walk,
         "conclusion": {
             "answers_change_when_the_rebuild_is_skipped": any(
                 not s["answers_identical_skip_vs_before"] for s in scenarios.values()
@@ -324,6 +423,9 @@ def main(argv: list[str] | None = None) -> int:
             "verify_rebuilds_every_scenario": all(
                 s["index_rebuilt"] for s in shipped_verify.values()
             ),
+            "grams_walk_is_bounded_by_the_document": grams_walk[
+                "the_walk_is_bounded_by_the_document"
+            ],
         },
     }
     args.out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
