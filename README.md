@@ -1,7 +1,7 @@
 
 <!-- visual:start -->
 <p align="center">
-  <img src="assets/readme/card.svg" alt="lexora — LEXORA — Layered EXact-text Repository and Adaptive compression architecture: canonicalise text, then compress it with guaranteed byte-exact recovery." width="100%">
+  <img src="assets/readme/card.svg" alt="lexora: LEXORA - Layered EXact-text Repository and Adaptive compression architecture: canonicalise text, then compress it with guaranteed byte-exact recovery." width="100%">
 </p>
 <!-- visual:end -->
 ![Screenshot](docs/shot.png)
