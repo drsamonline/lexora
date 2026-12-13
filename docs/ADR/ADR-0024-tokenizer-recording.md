@@ -91,9 +91,10 @@ So a trigram index is not a drop-in variant of the existing one: it needs a diff
     bytes — 5× the stored payload. **Corrected 2026-11-23:** that measurement came from a
     generator nobody committed, and re-measuring with a committed probe
     (`benchmarks/gram_index_probe.py`, artifact `benchmarks/results-gram-index.json`)
-    showed 5× is one point on a curve — **3.15× for one document, 6.61× for 50 documents,
-    13.29× where bigrams recur across 500** — and that a packed-hash form buys only
-    11–19 %, because the cost is rows, not gram width. [ADR-0025](ADR-0025-gram-index-layout.md)
+    showed 5× is one point on a curve — **3.32× for one document, 6.92× for 50 documents,
+    13.72× where bigrams recur across 500** (re-measured 2026-12-14 once the probe's layout
+    half was made reproducible) — and that a packed-hash form buys only 10–16 %, because the
+    cost is rows, not gram width. [ADR-0025](ADR-0025-gram-index-layout.md)
     records the measurement and keeps the layout.
   - The floor itself is unchanged and still measured: `trigram` indexes
     three-character sequences, so a direct `MATCH` for two characters still finds no

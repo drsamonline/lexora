@@ -44,7 +44,7 @@ Eighteen PRs on 2026-11-23, all merged, and the shape of the remaining work chan
 | Tests | 889 passed, 2 skipped (plugins + ziptastic installed); 862/15 in a bare pod |
 | CLI | 11 subcommands; `zstd` default, `ziptastic` (CHCE) max-ratio preset, `ppmd` withdrawn |
 | Archive | `.lxz` v0 frozen (ADR-0007); `codec_id` level-neutral (ADR-0020) |
-| Query | `lexora db` — SQLite sidecar, schema **v3 on `main`**; `doc_grams` answers 1–2 char CJK queries. ADR-0025 measured the v3 shape at 3.15×–13.29× the payload. **Schema v4 is in flight** (PR #68, ADR-0027): one delta-coded posting list per gram, **4.55× smaller** at 50 documents — see §In flight |
+| Query | `lexora db` — SQLite sidecar, schema **v3 on `main`**; `doc_grams` answers 1–2 char CJK queries. ADR-0025 measured the v3 shape at 3.32×–13.72× the payload. **Schema v4 is in flight** (PR #68, ADR-0027): one delta-coded posting list per gram, **4.55× smaller** at 50 documents — see §In flight |
 | Ingest | TXT + PDF text layer (ADR-0017); OCR via external Tesseract (ADR-0019); accuracy never checked against a human transcript |
 | GUI | Query view, a client of the CLI (ADR-0011); no screenshots committed (needs Qt) |
 | Languages | en, hi (`hi-1`), zh (`zh-1`, trigram), gu (`gu-1`) — all selectable with `--language` |
@@ -63,7 +63,7 @@ open when this card was written and must not be forgotten or duplicated:
 **What this means for ADR-0025:** it said "revisit the inverted index when P0 gives a real corpus".
 It is being revisited already, with a better measurement than the ADR had — and the ADR's conclusion
 (the v3 layout stays) is not contradicted so much as superseded for multi-document catalogs. Read
-#68's table before quoting 3.15×–13.29× as the current cost.
+#68's table before quoting 3.32×–13.72× as the current cost.
 
 ## What is left, in the order it matters
 

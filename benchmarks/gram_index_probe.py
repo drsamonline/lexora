@@ -145,7 +145,13 @@ def measure_shape(docs: int, chars: int, seed: int = 7) -> dict:
     canonical = "".join(zipf_text(chars, seed=seed + d) for d in range(docs)).encode("utf-8")
     stored_bytes = len(compress(canonical, level=9))
 
-    pairs = [(g, d) for d, grams in per_doc.items() for g in grams]
+    # Sorted on purpose, for the same reason `measure_index_cost` sorts: `grams_of` returns a
+    # SET, so iteration order follows the process's hash seed and reaches SQLite's page fill.
+    # Measured 2026-12-14 on the 50-document shape: the same 22,464 pairs came out 1,495,040 B
+    # under seeds 0/2/3 and 1,499,136 B under seed 1, i.e. 6.68x and 6.70x the payload from one
+    # process to the next. A ratio quoted to two decimals cannot come from a measurement that
+    # moves with PYTHONHASHSEED.
+    pairs = sorted((g, d) for d, grams in per_doc.items() for g in grams)
 
     with tempfile.TemporaryDirectory() as tmp:
         conn = sqlite3.connect(pathlib.Path(tmp) / "variants.db")
@@ -219,7 +225,11 @@ def main(argv: list[str] | None = None) -> int:
         "question": "what would packing doc_grams buy, and what would it cost in exactness?",
         "note": (
             "Synthetic Zipfian Chinese, shapes chosen to separate row-count cost from "
-            "gram-width cost. Not a measurement of the corpus."
+            "gram-width cost. Not a measurement of the corpus. Both halves sort their pairs "
+            "before insert, so the byte figures are reproducible: measured 2026-12-14 across "
+            "PYTHONHASHSEED 0-3, every layout returns the same bytes. Before the layout half "
+            "sorted (2026-12-13) the same 22,464 pairs on the 50-document shape measured "
+            "1,495,040 B under seeds 0/2/3 and 1,499,136 B under seed 1."
         ),
         "shapes": {},
     }

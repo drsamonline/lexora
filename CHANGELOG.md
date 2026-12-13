@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+**Fixed: the probe's layout half is reproducible, and ADR-0025's ratios are re-quoted to what the
+sorted layout actually costs.** The previous entry found that `measure_shape` fed SQLite a set's
+iteration order, so page fill followed `PYTHONHASHSEED`; it left the fix to a later commit because
+it moves every surface that quotes the ratio. This is that commit, and it is one sort plus the
+re-measure and the re-quote, together: `measure_shape` sorts its pairs exactly as
+`measure_index_cost` already did, and `test_the_layout_half_is_reproducible_too` runs three hash
+seeds in subprocesses and fails if the bytes move again (it is red with the sort removed —
+1,495,040 B vs 1,499,136 B on the 50-document shape). The sorted layout is **larger**, so the
+corrected curve is the worse one: **3.32× → 6.92× → 13.72×** the stored payload, from
+81,920 / 1,548,288 / 3,067,904 B (was 3.15× / 6.61× / 13.29×, from 77,824 / 1,478,656 / 2,973,696 B
+— one hash seed's outcome). The best packing goes 2.66× → 2.82× on the single document, 2.95× →
+2.98× on the small corpus and 7.49× → **7.27×** where bigrams recur, and the packing finding gets
+sharper rather than weaker: a 32-bit hash saves 2–15 %, a 4-byte BLOB 10–16 %, and the inverted
+index's 2.24× on 50 documents becomes 2.32× while its loss on one document narrows from 24 % to
+13 %. ADR-0025's table and findings, ADR-0024, ADR-0028, the ADR index, `README.md`,
+`docs/DECISIONS.md`, `docs/PATH_TO_V1.md` and `docs/NEXT_SESSION.md` all carry the new figures in
+this commit, and the two historical entries above are corrected in place rather than left claiming
+a number the probe no longer produces. The ADR-0028 `index_cost` block does not move at all — it
+was the stable half, and it still measures 90.00 / 88.10 / 87.85 %. Suite **901 passed / 7 failed /
+16 skipped** against **901 / 7 / 16** before the change, the same seven environment failures
+(`test_doctor_cli`, `test_offline`) on both sides.
+
 **Changed:** the index ADR-0028 added now has a price, and it is not small. The ADR said
 `doc_grams_by_doc` "costs space" and declined to say how much — the same defect P3.8 was raised
 about, a cost in a document with no artifact behind it. `benchmarks/gram_index_probe.py` gains
@@ -107,8 +129,9 @@ document (60,000 canonical bytes, 29,515 stored bytes) the index holds 10,389 gr
 147,456 bytes — 5× the stored payload and 2.5× the canonical text. That is the price of
 answering without reading a blob. **Corrected 2026-11-23:** that figure came from an
 uncommitted generator; re-measured with `benchmarks/gram_index_probe.py` the ratio runs
-3.15× → 6.61× → 13.29× depending on how much the corpus repeats itself, and packing the
-table buys 11–19 % — so it was measured instead of assumed, and the layout stayed
+3.15× → 6.61× → 13.29× depending on how much the corpus repeats itself (re-measured
+2026-12-14 once the probe's layout half was made reproducible: **3.32× → 6.92× → 13.72×**),
+and packing the table buys 10–16 % — so it was measured instead of assumed, and the layout stayed
 ([ADR-0025](docs/ADR/ADR-0025-gram-index-layout.md)).
 `tests/test_catalog_tokenizer.py` 24 → 36 tests; the suite was **754 passed, 14 skipped** on the branch and is **765 passed, 3 skipped** on `main` with both language plugins installed (re-measured 2026-11-23 after both PRs merged).
 Ten mutations were run — bigrams dropped, the case fold dropped, grams written for prose
@@ -398,13 +421,14 @@ with English as its first plugin; 736 tests.
   [ADR-0025](docs/ADR/ADR-0025-gram-index-layout.md), resolves P3.8): P3.8 asked for a packed-hash
   form of `doc_grams`. It was measured instead of built, and the measurement said no.
   `benchmarks/gram_index_probe.py` builds five layouts over identical data and reports real page
-  usage from `dbstat`: hashing the gram to 32 bits saves **3–6 %**, storing it as a 4-byte BLOB
-  saves **11–19 %**, and an inverted index saves **2.24× where documents share bigrams** while
-  **losing 24 % on a single document**. The cost is row count, not gram width — 14 bytes a row for
+  usage from `dbstat`: hashing the gram to 32 bits saves **2–15 %**, storing it as a 4-byte BLOB
+  saves **10–16 %**, and an inverted index saves **2.32× where documents share bigrams** while
+  being **13 % larger on a single document** (re-measured 2026-12-14). The cost is row count, not gram width — 14 bytes a row for
   a 4-byte gram. So the layout stays, nothing migrates, and no stored byte changes.
   **The number this replaces was the problem:** "5× the stored payload" came from a generator
   nobody committed, and re-measuring showed it is one point on a curve — **3.15× for one document,
-  6.61× for 50, 13.29× where bigrams recur across 500**. A figure with no artifact behind it could
+  6.61× for 50, 13.29× where bigrams recur across 500** (corrected 2026-12-14 to
+  **3.32× / 6.92× / 13.72×** once the layout half of the probe was made reproducible). A figure with no artifact behind it could
   not be re-derived, checked or corrected; now it can, and
   `benchmarks/results-gram-index.json` is the artifact.
   Five tests, including one that fails if the ADR and the artifact ever disagree.

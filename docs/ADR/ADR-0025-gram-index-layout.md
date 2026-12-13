@@ -30,31 +30,40 @@ shapes chosen to separate the two effects a single document cannot distinguish.
 
 | Shape | Stored payload (zstd-9) | `a_current` (ships) | `b_hash32` | `c_hash4` | `d_posting32` | `e_posting_text` |
 |---|---|---|---|---|---|---|
-| 1 doc × 20,000 chars | 24,668 B | 77,824 B — **3.15×** | 1.06× | 1.19× | **0.76×** | 0.76× |
-| 50 docs × 4,000 chars | 223,804 B | 1,478,656 B — **6.61×** | 1.06× | 1.16× | **2.24×** | 2.09× |
-| 500 docs × 400 chars | 223,679 B | 2,973,696 B — **13.29×** | 1.03× | 1.11× | **1.78×** | 1.75× |
+| 1 doc × 20,000 chars | 24,668 B | 81,920 B — **3.32×** | 1.18× | 1.18× | **0.87×** | 0.77× |
+| 50 docs × 4,000 chars | 223,804 B | 1,548,288 B — **6.92×** | 1.08× | 1.18× | **2.32×** | 2.22× |
+| 500 docs × 400 chars | 223,679 B | 3,067,904 B — **13.72×** | 1.02× | 1.12× | **1.84×** | 1.89× |
+
+*Re-measured 2026-12-14, and the figures above are the reproducible ones.* The table this ADR
+first printed (3.15× / 6.61× / 13.29×, from 77,824 / 1,478,656 / 2,973,696 B) was one
+`PYTHONHASHSEED`'s outcome: `grams_of` returns a set, so the insert order reached SQLite's page
+fill, and the probe was not reproducible across runs. `measure_shape` now sorts its pairs, as
+`measure_index_cost` already did, and three seeds return identical bytes
+(`test_the_layout_half_is_reproducible_too`). The sorted layout is *larger*, so the corrected
+ratios are the worse ones: this ADR's decision does not depend on them — it rests on packing
+buying little — and packing still buys little.
 
 `vs_current` is how much smaller the layout is; `d_posting32` and `e_posting_text` are inverted
 indexes (one row per gram, packed doc ids), the rest are one row per (gram, document).
 
-**And the best any of them does, measured against the payload it indexes:** 2.66× on the single
-document, 2.95× on the small corpus, 7.49× where bigrams recur most. There is no packing that
+**And the best any of them does, measured against the payload it indexes:** 2.82× on the single
+document, 2.98× on the small corpus, 7.27× where bigrams recur most. There is no packing that
 makes this index small — only packing that makes it smaller than it is.
 
 Three findings, in order of how much they change the plan:
 
 **1. The cost is row count, not gram width.** A gram averages 3–6 UTF-8 bytes; a row costs
-13.8–14.5 bytes. Hashing the gram to 32 bits saves **3–6 %**; storing it as a 4-byte BLOB saves
-**11–19 %**. That is the whole of the "packed-hash form" P3.8 asked for: a schema version, a
+14.5–15.0 bytes. Hashing the gram to 32 bits saves **2–15 %**; storing it as a 4-byte BLOB saves
+**10–16 %**. That is the whole of the "packed-hash form" P3.8 asked for: a schema version, a
 migration and a verification path for a sixth of the cost.
 
 **2. The inverted index wins only where bigrams recur across documents — and loses where they do
-not.** 2.24× smaller on 50 documents that share a vocabulary; **0.76× on one document**, where
+not.** 2.32× smaller on 50 documents that share a vocabulary; **0.87× on one document**, where
 every posting list holds a single id and the blob overhead is pure loss. Which regime a real
 catalog sits in is a fact about the corpus, and the corpus run is P0 — not yet done.
 
-**3. "5× the stored payload" is a point on a curve, not a constant.** The same table costs 3.15×,
-6.61× and 13.29× the payload depending only on how much the corpus repeats itself. The single
+**3. "5× the stored payload" is a point on a curve, not a constant.** The same table costs 3.32×,
+6.92× and 13.72× the payload depending only on how much the corpus repeats itself. The single
 figure in the CHANGELOG is not wrong so much as under-determined, and it is now replaced by the
 measured range with its artifact.
 

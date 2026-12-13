@@ -1,7 +1,7 @@
 {
   "probe": "gram_index_probe",
   "question": "what would packing doc_grams buy, and what would it cost in exactness?",
-  "note": "Synthetic Zipfian Chinese, shapes chosen to separate row-count cost from gram-width cost. Not a measurement of the corpus. The layout ratios are measured against a zstd-compressed payload and their byte figures are not stable across runs: `grams_of` returns a set, so insertion order follows the process hash seed and reaches SQLite's page fill (measured 2026-12-13: 77,824 B or 81,920 B for the same 5,636 rows). `index_cost` sorts its pairs and is the byte-stable half; it weighs doc_grams_by_doc against the table in one file.",
+  "note": "Synthetic Zipfian Chinese, shapes chosen to separate row-count cost from gram-width cost. Not a measurement of the corpus. Both halves sort their pairs before insert, so the byte figures are reproducible: measured 2026-12-14 across PYTHONHASHSEED 0-3, every layout returns the same bytes. Before the layout half sorted (2026-12-13) the same 22,464 pairs on the 50-document shape measured 1,495,040 B under seeds 0/2/3 and 1,499,136 B under seed 1.",
   "shapes": {
     "one-document-20k": {
       "documents": 1,
@@ -15,37 +15,37 @@
       "layouts": {
         "a_current": {
           "rows": 5636,
-          "bytes": 77824,
-          "bytes_per_row": 13.81,
+          "bytes": 81920,
+          "bytes_per_row": 14.54,
           "vs_current": 1.0
         },
         "b_hash32": {
           "rows": 5636,
-          "bytes": 73728,
-          "bytes_per_row": 13.08,
-          "vs_current": 1.06
+          "bytes": 69632,
+          "bytes_per_row": 12.35,
+          "vs_current": 1.18
         },
         "c_hash4": {
           "rows": 5636,
-          "bytes": 65536,
-          "bytes_per_row": 11.63,
-          "vs_current": 1.19
+          "bytes": 69632,
+          "bytes_per_row": 12.35,
+          "vs_current": 1.18
         },
         "d_posting32": {
           "rows": 5636,
-          "bytes": 102400,
-          "bytes_per_row": 18.17,
-          "vs_current": 0.76
+          "bytes": 94208,
+          "bytes_per_row": 16.72,
+          "vs_current": 0.87
         },
         "e_posting_text": {
           "rows": 5636,
-          "bytes": 102400,
-          "bytes_per_row": 18.17,
-          "vs_current": 0.76
+          "bytes": 106496,
+          "bytes_per_row": 18.9,
+          "vs_current": 0.77
         }
       },
-      "current_vs_stored_payload": 3.15,
-      "best_packing_vs_stored_payload": 2.66,
+      "current_vs_stored_payload": 3.32,
+      "best_packing_vs_stored_payload": 2.82,
       "index_cost": {
         "grams_rows": 5636,
         "table_bytes": 81920,
@@ -68,37 +68,37 @@
       "layouts": {
         "a_current": {
           "rows": 105626,
-          "bytes": 1478656,
-          "bytes_per_row": 14.0,
+          "bytes": 1548288,
+          "bytes_per_row": 14.66,
           "vs_current": 1.0
         },
         "b_hash32": {
           "rows": 105626,
-          "bytes": 1400832,
-          "bytes_per_row": 13.26,
-          "vs_current": 1.06
+          "bytes": 1437696,
+          "bytes_per_row": 13.61,
+          "vs_current": 1.08
         },
         "c_hash4": {
           "rows": 105626,
-          "bytes": 1273856,
-          "bytes_per_row": 12.06,
-          "vs_current": 1.16
+          "bytes": 1306624,
+          "bytes_per_row": 12.37,
+          "vs_current": 1.18
         },
         "d_posting32": {
           "rows": 15273,
-          "bytes": 659456,
-          "bytes_per_row": 43.18,
-          "vs_current": 2.24
+          "bytes": 667648,
+          "bytes_per_row": 43.71,
+          "vs_current": 2.32
         },
         "e_posting_text": {
           "rows": 15273,
-          "bytes": 708608,
-          "bytes_per_row": 46.4,
-          "vs_current": 2.09
+          "bytes": 696320,
+          "bytes_per_row": 45.59,
+          "vs_current": 2.22
         }
       },
-      "current_vs_stored_payload": 6.61,
-      "best_packing_vs_stored_payload": 2.95,
+      "current_vs_stored_payload": 6.92,
+      "best_packing_vs_stored_payload": 2.98,
       "index_cost": {
         "grams_rows": 105626,
         "table_bytes": 1548288,
@@ -121,37 +121,37 @@
       "layouts": {
         "a_current": {
           "rows": 205082,
-          "bytes": 2973696,
-          "bytes_per_row": 14.5,
+          "bytes": 3067904,
+          "bytes_per_row": 14.96,
           "vs_current": 1.0
         },
         "b_hash32": {
           "rows": 205082,
-          "bytes": 2883584,
-          "bytes_per_row": 14.06,
-          "vs_current": 1.03
+          "bytes": 3018752,
+          "bytes_per_row": 14.72,
+          "vs_current": 1.02
         },
         "c_hash4": {
           "rows": 205082,
-          "bytes": 2674688,
-          "bytes_per_row": 13.04,
-          "vs_current": 1.11
+          "bytes": 2748416,
+          "bytes_per_row": 13.4,
+          "vs_current": 1.12
         },
         "d_posting32": {
           "rows": 15197,
-          "bytes": 1675264,
-          "bytes_per_row": 110.24,
-          "vs_current": 1.78
+          "bytes": 1662976,
+          "bytes_per_row": 109.43,
+          "vs_current": 1.84
         },
         "e_posting_text": {
           "rows": 15197,
-          "bytes": 1695744,
-          "bytes_per_row": 111.58,
-          "vs_current": 1.75
+          "bytes": 1626112,
+          "bytes_per_row": 107.0,
+          "vs_current": 1.89
         }
       },
-      "current_vs_stored_payload": 13.29,
-      "best_packing_vs_stored_payload": 7.49,
+      "current_vs_stored_payload": 13.72,
+      "best_packing_vs_stored_payload": 7.27,
       "index_cost": {
         "grams_rows": 205082,
         "table_bytes": 3067904,

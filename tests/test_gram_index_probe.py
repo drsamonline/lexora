@@ -3,7 +3,7 @@
 `benchmarks/results-gram-index.json` exists because the number it replaces did not: the "5× the
 stored payload" figure in the CHANGELOG came from a generator nobody committed, so it could not
 be re-derived, checked or corrected — and when it was finally measured properly it turned out to
-be one point on a curve that runs from 3.15× to 13.29× (ADR-0025).
+be one point on a curve that runs from 3.32× to 13.72× (ADR-0025).
 
 Two guards here. The probe still runs and still writes the shape the ADR reads; and the ADR's
 table still matches the committed artifact, so a re-run that moves a number cannot leave the
@@ -76,7 +76,7 @@ def test_the_adr_quotes_the_artifact_and_not_the_other_way_round(artifact) -> No
             f"ADR-0025 does not quote {best:.2f}× (the best packing for {label})"
         )
     # the three headline costs, spelled out rather than derived, because they are the finding
-    assert "3.15×" in text and "6.61×" in text and "13.29×" in text
+    assert "3.32×" in text and "6.92×" in text and "13.72×" in text
 
 
 def test_the_hashing_finding_is_still_true(artifact) -> None:
@@ -139,6 +139,31 @@ def test_the_index_cost_is_the_stable_half_of_the_probe() -> None:
                              capture_output=True, text=True, check=True)
         seen.add(out.stdout.strip())
     assert len(seen) == 1, f"index_cost moved with the hash seed: {sorted(seen)}"
+
+
+def test_the_layout_half_is_reproducible_too() -> None:
+    """The layout half was the unstable one, and it is now measured like the index half.
+
+    `grams_of` returns a set, so insertion order followed the process hash seed and reached
+    SQLite's page fill: on the 50-document shape the same 22,464 pairs measured 1,495,040 B under
+    seeds 0/2/3 and 1,499,136 B under seed 1 (2026-12-14), i.e. 6.68x and 6.70x the payload from
+    one process to the next. `measure_shape` sorts its pairs now, so ADR-0025's three ratios are a
+    property of the data rather than of the interpreter's hash seed. The 50-document shape is the
+    one measured here because it is the shape that actually moved: a 10 x 500 shape came out
+    identical under every seed and would have passed the mutation test the guard exists for.
+    """
+    script = (
+        "import sys; sys.path.insert(0, 'benchmarks');"
+        "import gram_index_probe as p;"
+        "print(p.measure_shape(50, 4000)['layouts']['a_current']['bytes'])"
+    )
+    seen = set()
+    for seed in ("0", "1", "2"):
+        env = dict(os.environ, PYTHONHASHSEED=seed, PYTHONPATH="src")
+        out = subprocess.run([sys.executable, "-c", script], cwd=REPO, env=env,
+                             capture_output=True, text=True, check=True)
+        seen.add(out.stdout.strip())
+    assert len(seen) == 1, f"the layout bytes moved with the hash seed: {sorted(seen)}"
 
 
 def test_the_artifact_index_cost_has_not_drifted(artifact) -> None:

@@ -89,7 +89,7 @@ both corpus sizes**.
   stops `add()` scaling. But the trade is now stated: **bounded deletes cost ~88 % more disk on the
   gram table.** If that price is ever refused, the alternative is a schema change (a rowid table,
   whose secondary index would store 8 bytes a row instead of the gram), not dropping the index and
-  returning the delete to a scan. ADR-0025's own layouts already cost 3.15×–13.35× the payload, so
+  returning the delete to a scan. ADR-0025's own layouts already cost 3.32×–13.72× the payload, so
   the honest reading is that the gram table is the expensive part of this design and the index is
   not where it got expensive.
 - **PR #68 rebases onto it.** A schema-v4 posting list per gram replaces this table's layout, and
