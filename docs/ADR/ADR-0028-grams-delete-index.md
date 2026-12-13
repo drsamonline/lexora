@@ -8,7 +8,8 @@
 - **Extends:** [ADR-0024](ADR-0024-tokenizer-recording.md) (the short-query path),
   [ADR-0025](ADR-0025-gram-index-layout.md) (the gram table's layout — unchanged here)
 - **Evidence:** `benchmarks/compact_rebuild_probe.py` → `benchmarks/results-compact-rebuild.json`
-  (`grams_walk`); `tests/test_grams_delete_scan.py`
+  (`grams_walk`); `benchmarks/gram_index_probe.py` → `benchmarks/results-gram-index.json`
+  (`index_cost`); `tests/test_grams_delete_scan.py`, `tests/test_gram_index_probe.py`
 - **Numbering:** ADR-0027 is reserved by the schema-v4 posting-list proposal in PR #68, so this
   decision takes the next free number rather than colliding with a PR that is still open.
 
@@ -68,10 +69,29 @@ both corpus sizes**.
 
 - **A delete is bounded by the document.** The cost of `add()` on an existing path, of `delete()`
   and of a superseded version all stop growing with the archive.
-- **The index costs space, and this ADR does not pretend otherwise.** It is one entry per
-  `doc_grams` row; on the 1,127-row fixture it is small, and on the 13.29×-payload shape ADR-0025
-  measured it scales with that table. It was accepted because the table is written on every edit
-  and read on every 1–2 character query, and the write was the unbounded half.
+- **The index costs space, and it is now measured rather than asserted** (`measure_index_cost()`
+  in `benchmarks/gram_index_probe.py` → the `index_cost` block of
+  `benchmarks/results-gram-index.json`, 2026-12-13):
+
+  | shape (ADR-0025's) | `doc_grams` | `doc_grams_by_doc` | index as % of table |
+  |---|---|---|---|
+  | 1 doc × 20,000 chars | 81,920 B | 73,728 B | **90.00 %** |
+  | 50 docs × 4,000 chars | 1,548,288 B | 1,363,968 B | **88.10 %** |
+  | 500 docs × 400 chars | 3,067,904 B | 2,695,168 B | **87.85 %** |
+
+  **That is close to a second copy of the table, not a small entry per row**, and the reason is the
+  key: `doc_grams` is `WITHOUT ROWID`, so a secondary index cannot point at a rowid — it carries the
+  primary key columns (`gram`, `doc_id`) itself, which is the same text again in a different order.
+  The bytes per row agree: ~14 B in the table, ~13 B in the index.
+
+  It was still accepted, because the table is written on every edit and read on every 1–2 character
+  query, and the write was the unbounded half — a delete that walked the corpus is the defect that
+  stops `add()` scaling. But the trade is now stated: **bounded deletes cost ~88 % more disk on the
+  gram table.** If that price is ever refused, the alternative is a schema change (a rowid table,
+  whose secondary index would store 8 bytes a row instead of the gram), not dropping the index and
+  returning the delete to a scan. ADR-0025's own layouts already cost 3.15×–13.35× the payload, so
+  the honest reading is that the gram table is the expensive part of this design and the index is
+  not where it got expensive.
 - **PR #68 rebases onto it.** A schema-v4 posting list per gram replaces this table's layout, and
   whatever replaces it must keep the property this ADR buys: a delete's work is proportional to
   the document, not to the corpus. The test that would notice is

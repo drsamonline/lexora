@@ -18,6 +18,11 @@ It measures five layouts over identical data, in one SQLite file, and reports by
 `e_posting_text`        `gram TEXT -> packed doc ids` — inverted, exact, no hashing
 ======================  ==========================================================================
 
+A sixth measurement settles a different claim: ADR-0028 adds `doc_grams_by_doc` so a delete is
+bounded by the document, and says only that "the index costs space". `measure_index_cost()` puts
+a number on that sentence — `doc_grams` bytes with and without the index, and the index as a
+percent of the table it accelerates.
+
 Two numbers decide the question and neither is size alone:
 
 * **collisions** — how many distinct grams collapse under a 32-bit hash. That is the exactness
@@ -87,6 +92,50 @@ def _table_bytes(conn: sqlite3.Connection, table: str) -> int:
     """Real page usage, not a formula. dbstat is compiled into CPython's sqlite3 on Debian."""
     row = conn.execute("SELECT SUM(pgsize) FROM dbstat WHERE name=?", (table,)).fetchone()
     return int(row[0] or 0)
+
+
+def measure_index_cost(docs: int, chars: int, seed: int = 7) -> dict:
+    """What `doc_grams_by_doc` costs in pages, on the shipped table shape.
+
+    ADR-0028 accepted the index because the delete's walk was the corpus, and said the index
+    "costs space" without saying how much — the same defect P3.8 was raised about. The table here
+    is the shipped one (`PRIMARY KEY (gram, doc_id)`, WITHOUT ROWID) built from the same pairs the
+    layout probe measures, so the index is weighed against the table it actually lives beside.
+    """
+    per_doc = {d: grams_of(zipf_text(chars, seed=seed + d)) for d in range(docs)}
+    # Sorted on purpose: `grams_of` returns a SET, so its iteration order follows the process's
+    # hash seed, and insertion order reaches SQLite's page fill (measured 2026-12-13: the same
+    # 5,636 rows came out 77,824 B under one seed and 81,920 B under another). The layout half
+    # above still has that leak; this block does not, so its bytes are the stable figure.
+    pairs = sorted((g, d) for d, grams in per_doc.items() for g in grams)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = sqlite3.connect(pathlib.Path(tmp) / "index_cost.db")
+        conn.execute("CREATE TABLE doc_grams (gram TEXT NOT NULL, doc_id INTEGER NOT NULL,"
+                     " PRIMARY KEY(gram, doc_id)) WITHOUT ROWID")
+        conn.executemany("INSERT INTO doc_grams VALUES (?,?)", pairs)
+        conn.commit()
+        table_only = _table_bytes(conn, "doc_grams")
+
+        conn.execute("CREATE INDEX doc_grams_by_doc ON doc_grams(doc_id)")
+        conn.commit()
+        table_with_index = _table_bytes(conn, "doc_grams")
+        index_bytes = _table_bytes(conn, "doc_grams_by_doc")
+
+        plan = conn.execute("EXPLAIN QUERY PLAN DELETE FROM doc_grams WHERE doc_id = ?",
+                            (0,)).fetchall()
+        rows = conn.execute("SELECT COUNT(*) FROM doc_grams").fetchone()[0]
+        conn.close()
+
+    return {
+        "grams_rows": rows,
+        "table_bytes": table_only,
+        "table_bytes_with_index": table_with_index,
+        "index_bytes": index_bytes,
+        "index_percent_of_table": round(index_bytes / table_only * 100, 2) if table_only else 0,
+        "index_bytes_per_row": round(index_bytes / rows, 2) if rows else 0,
+        "delete_plan": " | ".join(str(r[-1]) for r in plan),
+    }
 
 
 def measure_shape(docs: int, chars: int, seed: int = 7) -> dict:
@@ -176,6 +225,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     for label, docs, chars in SHAPES:
         result = measure_shape(docs, chars, seed=args.seed)
+        result["index_cost"] = measure_index_cost(docs, chars, seed=args.seed)
         results["shapes"][label] = result
         print(f"\n=== {label}: {docs} docs x {chars} chars ===")
         print(f"  stored payload (zstd-9): {result['stored_payload_bytes_zstd9']:,} B · "
@@ -187,6 +237,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  current layout = {result['current_vs_stored_payload']}x the stored payload; "
               f"best packing = {result['best_packing_vs_stored_payload']}x; "
               f"32-bit collisions = {result['hash_collisions']}")
+        ic = result["index_cost"]
+        print(f"  doc_grams_by_doc: {ic['index_bytes']:,} B = "
+              f"{ic['index_percent_of_table']}% of the {ic['table_bytes']:,} B table "
+              f"({ic['index_bytes_per_row']} B/row) · plan: {ic['delete_plan']}")
 
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

@@ -13,7 +13,9 @@ document claiming the old one. The second is the one that matters: prose is not 
 from __future__ import annotations
 
 import json
+import os
 import pathlib
+import subprocess
 import sys
 
 import pytest
@@ -97,3 +99,65 @@ def test_the_single_document_case_still_disfavours_the_inverted_index(artifact) 
     )
     corpus = artifact["shapes"]["small-corpus-50x4k"]["layouts"]
     assert corpus["d_posting32"]["vs_current"] > 1.5
+
+
+# --- ADR-0028's half: what the delete's index costs in pages -----------------------------------
+
+ADR_0028 = REPO / "docs" / "ADR" / "ADR-0028-grams-delete-index.md"
+
+
+def test_the_index_cost_is_measured_for_every_shape(artifact) -> None:
+    """ADR-0028 said the index "costs space" and stopped there. Every shape now carries a number."""
+    for label, shape in artifact["shapes"].items():
+        cost = shape["index_cost"]
+        assert cost["table_bytes"] > 0, label
+        assert cost["index_bytes"] > 0, f"{label}: dbstat reported no pages for the index"
+        assert cost["grams_rows"] == shape["layouts"]["a_current"]["rows"], label
+        assert 0 < cost["index_percent_of_table"] < 100, label
+        assert "USING COVERING INDEX doc_grams_by_doc" in cost["delete_plan"], (
+            f"{label}: the measured statement no longer uses the index ADR-0028 adds"
+        )
+
+
+def test_the_index_cost_is_the_stable_half_of_the_probe() -> None:
+    """The layout half is not reproducible; this half is, and the difference is why it is measured.
+
+    `grams_of` returns a set, so insertion order follows the process hash seed and reaches SQLite's
+    page fill — the same 5,636 rows measure 77,824 B under one seed and 81,920 B under another
+    (2026-12-13). `measure_index_cost` sorts its pairs, so the same rows measure the same pages.
+    A test, not a comment, because a comment is what let the first version of this drift.
+    """
+    script = (
+        "import sys; sys.path.insert(0, 'benchmarks');"
+        "import gram_index_probe as p;"
+        "print(p.measure_index_cost(1, 2000)['index_bytes'])"
+    )
+    seen = set()
+    for seed in ("0", "1", "2"):
+        env = dict(os.environ, PYTHONHASHSEED=seed, PYTHONPATH="src")
+        out = subprocess.run([sys.executable, "-c", script], cwd=REPO, env=env,
+                             capture_output=True, text=True, check=True)
+        seen.add(out.stdout.strip())
+    assert len(seen) == 1, f"index_cost moved with the hash seed: {sorted(seen)}"
+
+
+def test_the_artifact_index_cost_has_not_drifted(artifact) -> None:
+    """Re-measure one shape and compare. Bytes are page-granular, so the tolerance is one page."""
+    measured = probe.measure_index_cost(1, 20_000)
+    recorded = artifact["shapes"]["one-document-20k"]["index_cost"]
+    assert abs(measured["index_percent_of_table"] - recorded["index_percent_of_table"]) <= 2.0, (
+        f"the index now costs {measured['index_percent_of_table']}% of the table where the artifact "
+        f"says {recorded['index_percent_of_table']}% — re-run the probe and re-read ADR-0028"
+    )
+    assert abs(measured["index_bytes"] - recorded["index_bytes"]) <= 4096 * 2
+
+
+def test_the_adr_quotes_the_measured_index_cost(artifact) -> None:
+    """ADR-0028's consequence bullet must print the artifact's own percentages."""
+    text = ADR_0028.read_text(encoding="utf-8")
+    for label, shape in artifact["shapes"].items():
+        pct = shape["index_cost"]["index_percent_of_table"]
+        assert f"{pct:.2f} %" in text, (
+            f"ADR-0028 does not quote {pct:.2f} % (the index's cost for {label}) — the artifact "
+            "moved and the prose did not"
+        )

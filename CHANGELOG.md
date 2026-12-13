@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+**Changed:** the index ADR-0028 added now has a price, and it is not small. The ADR said
+`doc_grams_by_doc` "costs space" and declined to say how much — the same defect P3.8 was raised
+about, a cost in a document with no artifact behind it. `benchmarks/gram_index_probe.py` gains
+`measure_index_cost()`, which builds the shipped table shape (`PRIMARY KEY (gram, doc_id)`,
+`WITHOUT ROWID`) and weighs the index against it in pages, and the artifact gains an `index_cost`
+block per shape: **73,728 B against 81,920 B (90.00 %)**, **1,363,968 B against 1,548,288 B
+(88.10 %)**, **2,695,168 B against 3,067,904 B (87.85 %)** for ADR-0025's three shapes — about
+13 B per row against the table's 14. **That is close to a second copy of the table, not a small
+entry per row**, and the cause is the key: a `WITHOUT ROWID` table has no rowid to point at, so the
+secondary index carries `(gram, doc_id)` itself. The delete fix was still the right trade — the
+write was the unbounded half — but ADR-0028 now states the price instead of asserting it, and names
+the alternative if it is ever refused (a rowid table, whose index would store 8 bytes a row) rather
+than dropping the index and returning the delete to a scan.
+
+**Found while measuring it: the probe's layout half is not reproducible.** `grams_of` returns a
+set, so insertion order follows the process hash seed and reaches SQLite's page fill — the same
+5,636 rows measure **77,824 B under `PYTHONHASHSEED=0` and 81,920 B under `PYTHONHASHSEED=1`**
+(measured 2026-12-13). ADR-0025's committed figures are one hash seed's outcome, and its test pins
+them as literals. `measure_index_cost` sorts its pairs, so its bytes are stable, and
+`test_the_index_cost_is_the_stable_half_of_the_probe` runs three seeds in subprocesses and fails if
+that stops being true. Making the layout half deterministic is the next step and it is not this
+commit's: it moves ADR-0025's 3.15×/6.61×/13.29×, which are quoted in the README, the CHANGELOG,
+three ADRs and `DECISIONS.md`. Suite **896 passed / 7 failed / 16 skipped** before and **900 passed
+/ 7 failed / 16 skipped** after, the same 7 environment failures on both sides; five mutations run
+and each went red.
+
 **Fixed:** deleting a document no longer walks the whole `doc_grams` table. `doc_grams` is
 keyed gram-first (`PRIMARY KEY (gram, doc_id)`, `WITHOUT ROWID`) — right for every query,
 wrong for the one write that filters on `doc_id`, so `_grams_delete`'s

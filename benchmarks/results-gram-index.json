@@ -1,7 +1,7 @@
 {
   "probe": "gram_index_probe",
   "question": "what would packing doc_grams buy, and what would it cost in exactness?",
-  "note": "Synthetic Zipfian Chinese, shapes chosen to separate row-count cost from gram-width cost. Not a measurement of the corpus.",
+  "note": "Synthetic Zipfian Chinese, shapes chosen to separate row-count cost from gram-width cost. Not a measurement of the corpus. The layout ratios are measured against a zstd-compressed payload and their byte figures are not stable across runs: `grams_of` returns a set, so insertion order follows the process hash seed and reaches SQLite's page fill (measured 2026-12-13: 77,824 B or 81,920 B for the same 5,636 rows). `index_cost` sorts its pairs and is the byte-stable half; it weighs doc_grams_by_doc against the table in one file.",
   "shapes": {
     "one-document-20k": {
       "documents": 1,
@@ -45,7 +45,16 @@
         }
       },
       "current_vs_stored_payload": 3.15,
-      "best_packing_vs_stored_payload": 2.66
+      "best_packing_vs_stored_payload": 2.66,
+      "index_cost": {
+        "grams_rows": 5636,
+        "table_bytes": 81920,
+        "table_bytes_with_index": 81920,
+        "index_bytes": 73728,
+        "index_percent_of_table": 90.0,
+        "index_bytes_per_row": 13.08,
+        "delete_plan": "SEARCH doc_grams USING COVERING INDEX doc_grams_by_doc (doc_id=?)"
+      }
     },
     "small-corpus-50x4k": {
       "documents": 50,
@@ -89,7 +98,16 @@
         }
       },
       "current_vs_stored_payload": 6.61,
-      "best_packing_vs_stored_payload": 2.95
+      "best_packing_vs_stored_payload": 2.95,
+      "index_cost": {
+        "grams_rows": 105626,
+        "table_bytes": 1548288,
+        "table_bytes_with_index": 1548288,
+        "index_bytes": 1363968,
+        "index_percent_of_table": 88.1,
+        "index_bytes_per_row": 12.91,
+        "delete_plan": "SEARCH doc_grams USING COVERING INDEX doc_grams_by_doc (doc_id=?)"
+      }
     },
     "recurring-bigrams-500x400": {
       "documents": 500,
@@ -133,7 +151,16 @@
         }
       },
       "current_vs_stored_payload": 13.29,
-      "best_packing_vs_stored_payload": 7.49
+      "best_packing_vs_stored_payload": 7.49,
+      "index_cost": {
+        "grams_rows": 205082,
+        "table_bytes": 3067904,
+        "table_bytes_with_index": 3067904,
+        "index_bytes": 2695168,
+        "index_percent_of_table": 87.85,
+        "index_bytes_per_row": 13.14,
+        "delete_plan": "SEARCH doc_grams USING COVERING INDEX doc_grams_by_doc (doc_id=?)"
+      }
     }
   }
 }
