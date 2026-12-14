@@ -166,6 +166,29 @@ def test_the_layout_half_is_reproducible_too() -> None:
     assert len(seen) == 1, f"the layout bytes moved with the hash seed: {sorted(seen)}"
 
 
+def test_the_artifact_layout_has_not_drifted(artifact) -> None:
+    """The index half has had this guard since ADR-0028; the layout half had none.
+
+    `test_the_adr_quotes_the_artifact_and_not_the_other_way_round` compares the ADR to the JSON, so
+    a probe that moved under a document that did not is caught — but the two can go stale TOGETHER
+    and stay green, which is what the layout half did for weeks before the hash-seed finding. So
+    one shape is re-measured here and compared to the committed bytes, the same way
+    `test_the_artifact_index_cost_has_not_drifted` does for the index. Bytes are page-granular, so
+    the tolerance is one page (4096 B). The 50-document shape is the one measured because it is the
+    one that actually moved under PYTHONHASHSEED (see the test above).
+    """
+    measured = probe.measure_shape(50, 4_000)["layouts"]["a_current"]
+    recorded = artifact["shapes"]["small-corpus-50x4k"]["layouts"]["a_current"]
+    assert measured["rows"] == recorded["rows"], (
+        f"the shape now holds {measured['rows']} gram/doc rows where the artifact says "
+        f"{recorded['rows']} — the probe's shape moved, not the layout"
+    )
+    assert abs(measured["bytes"] - recorded["bytes"]) <= 4096, (
+        f"the layout now costs {measured['bytes']} B where the artifact says "
+        f"{recorded['bytes']} B — re-run the probe and re-read ADR-0025"
+    )
+
+
 def test_the_artifact_index_cost_has_not_drifted(artifact) -> None:
     """Re-measure one shape and compare. Bytes are page-granular, so the tolerance is one page."""
     measured = probe.measure_index_cost(1, 20_000)

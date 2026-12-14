@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+**Added: the layout half has the drift guard the index half already had.** `test_the_artifact_layout_has_not_drifted` re-measures the 50-document shape in the suite and compares `a_current`'s bytes to `benchmarks/results-gram-index.json` within one page (4096 B), the same tolerance `test_the_artifact_index_cost_has_not_drifted` uses for the index. The gap was real: `test_the_adr_quotes_the_artifact_and_not_the_other_way_round` only holds the ADR to the JSON, so the two could go stale together and stay green — which is what the layout half did for weeks before the hash-seed finding. The guard is red with the artifact's byte figure edited to the previous one-hash-seed value (1,478,656 B against a measured 1,548,288 B: 69,632 B, seventeen pages) and green on the committed artifact. Suite in this sandbox **870 passed / 39 failed / 16 skipped** against **869 / 39 / 16** without the change, the same 39 environment failures (missing optional packages) on both sides; the probe file alone is 11 tests.
+
 **Fixed: the probe's layout half is reproducible, and ADR-0025's ratios are re-quoted to what the
 sorted layout actually costs.** The previous entry found that `measure_shape` fed SQLite a set's
 iteration order, so page fill followed `PYTHONHASHSEED`; it left the fix to a later commit because
