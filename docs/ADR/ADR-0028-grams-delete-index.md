@@ -51,6 +51,48 @@ With `doc_grams_by_doc`, the same statement plans as
 `SEARCH doc_grams USING COVERING INDEX doc_grams_by_doc (doc_id=?)` and measures **4 VM steps at
 both corpus sizes**.
 
+## What a short query costs, and it was the plan and not the key (measured 2026-12-17)
+
+ADR-0028 bounded the **write**. The read that shares the table — `_gram_rowids`, the statement
+behind every one- and two-character query — was never measured, and the worklist row that raised it
+stated the cause as a scan: "`EXPLAIN QUERY PLAN` for `SELECT doc_id FROM doc_grams WHERE gram=?` is
+a scan of the whole `WITHOUT ROWID` table today". Measured, that is wrong, and the real defect is
+one layer further in:
+
+| statement | plan | verdict |
+|---|---|---|
+| `SELECT doc_id FROM doc_grams WHERE gram = ?` | `SEARCH doc_grams USING PRIMARY KEY (gram=?)` | a key lookup; never a scan |
+| what shipped (`JOIN documents …`) | `SEARCH d USING COVERING INDEX documents_live (deleted=? AND superseded=?)` → `SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=? AND gram=?)` | **walks every live document**, probing the gram table once per document |
+
+The primary key was doing its job. The join was not: SQLite drove from `documents_live`, so the
+cost of answering "which documents hold this gram" grew with the number of live documents, for a
+posting list one row long. Measured on the real `Catalog` at three corpus sizes, with a gram exactly
+one document holds (`measure_lookup_walk()` in `benchmarks/gram_index_probe.py` → the `lookup` block
+of `benchmarks/results-gram-index.json`; `vm_steps` is SQLite's own instruction count, counted by a
+progress handler at granularity 1, so it is a figure and not a stopwatch reading):
+
+| live documents | `doc_grams` rows | posting rows | shipped (`JOIN`) | now (`CROSS JOIN`) |
+|---|---|---|---|---|
+| 3 | 202 | 1 | **33** steps, drives from `documents` | **19** steps, drives from `doc_grams` |
+| 17 | 1,165 | 1 | **131** steps | **19** steps |
+| 65 | 4,521 | 1 | **467** steps | **19** steps |
+
+A ×21.67 corpus cost the old statement ×14.15 the work, for an answer that never changed size; the
+shipped statement costs ×1.00. So the fix is a **planner hint and not an index**: `GRAMS_LOOKUP_SQL`
+joins with `CROSS JOIN`, which forbids SQLite from reordering the loop, so `doc_grams` is searched
+by its primary key and each posting row is checked against `documents`. The rows returned are
+identical — `test_the_shipped_statement_is_the_one_that_is_planned` holds the plan and the answer,
+`test_the_method_runs_the_named_statement_and_not_a_copy` holds `_gram_rowids` to the constant, and
+`test_the_short_query_is_bounded_by_the_gram_and_not_by_the_corpus` holds the ratio. Dropping the
+hint turns the first red; giving `_gram_rowids` its own copy of the SQL turns the second red; and the
+measurement's own before/after arms move from ×1.00 to ×14.15 if the constant is planned as the old
+join.
+
+No new index was added, and the answer to the question this row asked — "does the same index serve
+both paths, or does the lookup need its own?" — is that neither is needed: `doc_grams_by_doc` serves
+the delete, the primary key serves the lookup, and the read path's problem was the loop order rather
+than a missing structure.
+
 ## Decision
 
 1. `doc_grams_by_doc` — `CREATE INDEX IF NOT EXISTS doc_grams_by_doc ON doc_grams(doc_id)` — is

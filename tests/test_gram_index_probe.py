@@ -209,3 +209,102 @@ def test_the_adr_quotes_the_measured_index_cost(artifact) -> None:
             f"ADR-0028 does not quote {pct:.2f} % (the index's cost for {label}) — the artifact "
             "moved and the prose did not"
         )
+
+
+# --- ADR-0028's other half: what a SHORT QUERY costs -----------------------------------------
+
+
+def test_the_lookup_walk_is_in_the_artifact(artifact) -> None:
+    """ADR-0028's index half was measured; the read path it accelerated was not. It is now."""
+    lookup = artifact["lookup"]
+    assert lookup["gram"] == probe.LOOKUP_GRAM
+    assert set(lookup["sizes"]) == {str(n) for n in probe.LOOKUP_WALK_SIZES}
+    for label, size in lookup["sizes"].items():
+        assert size["posting_rows"] == 1, f"{label}: the measured gram is not a one-document gram"
+        for arm in ("before", "after"):
+            assert size[arm]["rows"] == 1, f"{label}/{arm}: the lookup found nothing"
+            assert size[arm]["vm_steps"] > 0, f"{label}/{arm}: no work was counted"
+            assert size[arm]["plan"], f"{label}/{arm}: no plan was recorded"
+
+
+def test_the_short_query_is_bounded_by_the_gram_and_not_by_the_corpus(artifact) -> None:
+    """The finding, held as a number: a one-document gram costs the same in a big corpus.
+
+    The before arm is the statement as it shipped — a plain `JOIN`, which let SQLite drive from
+    `documents_live` and walk every live document. It grew ×14.15 over a ×21.67 corpus, so the
+    test would fail if the hint were dropped and would have failed before it was added.
+    """
+    lookup = artifact["lookup"]
+    assert lookup["corpus_ratio"] > 3, "the corpora are not far enough apart to measure a slope"
+    assert lookup["after_ratio"] < 1.5, (
+        f"the shipped lookup now costs ×{lookup['after_ratio']} over a ×"
+        f"{lookup['corpus_ratio']} corpus — it is walking the corpus again"
+    )
+    assert lookup["before_ratio"] > 3, (
+        f"the old join only cost ×{lookup['before_ratio']} — the comparison arm no longer "
+        "demonstrates the defect, so re-read ADR-0028 before quoting it"
+    )
+    assert lookup["the_shipped_lookup_is_bounded_by_the_gram"] is True
+
+
+def test_the_shipped_statement_is_the_one_that_is_planned(tmp_path) -> None:
+    """`GRAMS_LOOKUP_SQL` is what `_gram_rowids` runs, and it drives from `doc_grams`.
+
+    This is the mutation guard for the hint: write the join with `JOIN` instead of `CROSS JOIN`
+    and the first step becomes `SEARCH d USING COVERING INDEX documents_live`, so the assertion
+    fails on the plan rather than on a timing. A copy of the SQL here would stay green if the
+    shipped one changed, which is why it is imported.
+    """
+    from lexora.catalog import GRAMS_LOOKUP_SQL, Catalog
+
+    catalog = Catalog(tmp_path / "db", create=True)
+    try:
+        catalog.add("target.txt", probe.LOOKUP_TARGET_BODY.encode(), title="Target",
+                    tokenizer="trigram")
+        for i in range(3):
+            catalog.add(f"filler-{i}.txt",
+                        (probe.LOOKUP_FILLER_BODY.format(i=i) * 3).encode(), tokenizer="trigram")
+        plan = " | ".join(str(row[-1]) for row in catalog._conn.execute(
+            "EXPLAIN QUERY PLAN " + GRAMS_LOOKUP_SQL, (probe.LOOKUP_GRAM,)))
+        assert plan.startswith("SEARCH g USING PRIMARY KEY (gram=?)"), (
+            f"the shipped lookup no longer starts at the gram's primary key: {plan}"
+        )
+        assert plan.count("documents_live") <= 1, plan
+        assert catalog._gram_rowids(probe.LOOKUP_GRAM) == {1}, (
+            "the shipped statement no longer returns the one document holding the gram"
+        )
+        assert catalog._gram_rowids("zz") == set()
+    finally:
+        catalog.close()
+
+
+def test_the_bare_statement_was_never_a_scan(artifact) -> None:
+    """The row that raised this said `WHERE gram = ?` scanned a `WITHOUT ROWID` table. It did not.
+
+    Both plans are recorded, so the correction is in the artifact rather than only in prose: the
+    before arm's first step is a `documents_live` search, never `SCAN doc_grams`.
+    """
+    for label, size in artifact["lookup"]["sizes"].items():
+        assert "SCAN doc_grams" not in size["before"]["plan"], label
+        assert size["before"]["drives_from"] == "documents", label
+        assert size["after"]["drives_from"] == "doc_grams", label
+
+
+def test_the_method_runs_the_named_statement_and_not_a_copy() -> None:
+    """`GRAMS_LOOKUP_SQL` is only a guard if the code path executes it.
+
+    The plan test above plans the constant; if `_gram_rowids` ran its own copy of the same SQL,
+    that test would stay green while the constant drifted away from what ships — the exact defect
+    `GRAMS_DELETE_SQL` was introduced to close on the write side. So the body is read: it must
+    execute the constant, and it must not carry a `SELECT` of its own.
+    """
+    import inspect
+
+    from lexora.catalog import Catalog
+
+    body = inspect.getsource(Catalog._gram_rowids)
+    code = "\n".join(line.split("#")[0] for line in body.splitlines())
+    assert "GRAMS_LOOKUP_SQL" in code, "_gram_rowids no longer executes the named statement"
+    assert "SELECT" not in code.upper(), (
+        "_gram_rowids carries SQL of its own, so the planned statement is no longer the shipped one"
+    )

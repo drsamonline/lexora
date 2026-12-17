@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+**Fixed: a one- or two-character query walked every live document, and the index was not the
+problem.** The worklist row said the cause was `SELECT doc_id FROM doc_grams WHERE gram = ?` scanning
+a `WITHOUT ROWID` table. Measured first, it does not: that statement plans as
+`SEARCH doc_grams USING PRIMARY KEY (gram=?)`. The statement that actually ships, `_gram_rowids`'
+join against `documents`, was the one walking the corpus — SQLite drove from `documents_live` and
+probed `doc_grams_by_doc` once per live document, so the cost of a short query grew with the archive
+for a posting list one row long. Measured on the real `Catalog` at 3 / 17 / 65 live documents, with a
+gram exactly one document holds: **33 → 131 → 467 VM steps** for the old join, **19 → 19 → 19** once
+`GRAMS_LOOKUP_SQL` pins the loop order with a `CROSS JOIN` (a ×21.67 corpus, ×14.15 the work, ×1.00
+after). The rows are identical, and no index was added: the primary key already serves the lookup —
+`doc_grams_by_doc` is the delete's, and it stays the delete's. `measure_lookup_walk()` in
+`benchmarks/gram_index_probe.py` carries both arms (before and after, plan text and `vm_steps`
+counted at granularity 1) in `benchmarks/results-gram-index.json`, and ADR-0028 gains the section
+that quotes it. Three tests: the plan and answer of the shipped statement, the source guard that
+`_gram_rowids` executes the constant rather than a copy of it, and the ratio itself — each red on its
+own mutation (hint dropped; `_gram_rowids` given its own SQL; the artifact's after arm planned as the
+old join). Suite: the probe file **11 → 16 tests, all passing**.
+
 **Added: the layout half has the drift guard the index half already had.** `test_the_artifact_layout_has_not_drifted` re-measures the 50-document shape in the suite and compares `a_current`'s bytes to `benchmarks/results-gram-index.json` within one page (4096 B), the same tolerance `test_the_artifact_index_cost_has_not_drifted` uses for the index. The gap was real: `test_the_adr_quotes_the_artifact_and_not_the_other_way_round` only holds the ADR to the JSON, so the two could go stale together and stay green — which is what the layout half did for weeks before the hash-seed finding. The guard is red with the artifact's byte figure edited to the previous one-hash-seed value (1,478,656 B against a measured 1,548,288 B: 69,632 B, seventeen pages) and green on the committed artifact. Suite in this sandbox **870 passed / 39 failed / 16 skipped** against **869 / 39 / 16** without the change, the same 39 environment failures (missing optional packages) on both sides; the probe file alone is 11 tests.
 
 **Fixed: the probe's layout half is reproducible, and ADR-0025's ratios are re-quoted to what the

@@ -162,5 +162,67 @@
         "delete_plan": "SEARCH doc_grams USING COVERING INDEX doc_grams_by_doc (doc_id=?)"
       }
     }
+  },
+  "lookup": {
+    "sizes": {
+      "2": {
+        "live_documents": 3,
+        "grams_in_table": 202,
+        "posting_rows": 1,
+        "before": {
+          "plan": "SEARCH d USING COVERING INDEX documents_live (deleted=? AND superseded=?) | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=? AND gram=?)",
+          "rows": 1,
+          "vm_steps": 33,
+          "drives_from": "documents"
+        },
+        "after": {
+          "plan": "SEARCH g USING PRIMARY KEY (gram=?) | SEARCH d USING COVERING INDEX documents_live (deleted=? AND superseded=? AND rowid=?)",
+          "rows": 1,
+          "vm_steps": 19,
+          "drives_from": "doc_grams"
+        }
+      },
+      "16": {
+        "live_documents": 17,
+        "grams_in_table": 1165,
+        "posting_rows": 1,
+        "before": {
+          "plan": "SEARCH d USING COVERING INDEX documents_live (deleted=? AND superseded=?) | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=? AND gram=?)",
+          "rows": 1,
+          "vm_steps": 131,
+          "drives_from": "documents"
+        },
+        "after": {
+          "plan": "SEARCH g USING PRIMARY KEY (gram=?) | SEARCH d USING COVERING INDEX documents_live (deleted=? AND superseded=? AND rowid=?)",
+          "rows": 1,
+          "vm_steps": 19,
+          "drives_from": "doc_grams"
+        }
+      },
+      "64": {
+        "live_documents": 65,
+        "grams_in_table": 4521,
+        "posting_rows": 1,
+        "before": {
+          "plan": "SEARCH d USING COVERING INDEX documents_live (deleted=? AND superseded=?) | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=? AND gram=?)",
+          "rows": 1,
+          "vm_steps": 467,
+          "drives_from": "documents"
+        },
+        "after": {
+          "plan": "SEARCH g USING PRIMARY KEY (gram=?) | SEARCH d USING COVERING INDEX documents_live (deleted=? AND superseded=? AND rowid=?)",
+          "rows": 1,
+          "vm_steps": 19,
+          "drives_from": "doc_grams"
+        }
+      }
+    },
+    "gram": "xq",
+    "corpus_ratio": 21.67,
+    "before_ratio": 14.15,
+    "after_ratio": 1.0,
+    "the_shipped_lookup_is_bounded_by_the_gram": true,
+    "the_old_join_was_bounded_by_the_corpus": true,
+    "note": "vm_steps is SQLite's own work for the statement, counted by a progress handler at granularity 1; the posting list is one row at every size, so any growth is the plan, not the answer"
   }
 }

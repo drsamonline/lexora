@@ -145,6 +145,22 @@ GRAM_DOC_INDEX_SCHEMA = (
 #: actually ships rather than a copy of it. A test that planned its own copy of the SQL would
 #: stay green if the shipped one changed.
 GRAMS_DELETE_SQL = "DELETE FROM doc_grams WHERE doc_id = ?"
+
+#: The statement `_gram_rowids` runs — the short-query read path — named for the same reason
+#: `GRAMS_DELETE_SQL` is: the probe plans the statement the code ships, not a copy of it.
+#:
+#: It is a `CROSS JOIN` on purpose, and that is a planner hint, not a semantic choice: with a
+#: plain `JOIN` SQLite drives from `documents_live` and walks **every live document**, probing
+#: `doc_grams_by_doc` once per document, so the cost of a one- or two-character query grew with
+#: the corpus (measured 2026-12-17: 33 / 131 / 467 VM steps at 3 / 17 / 65 live documents, for a
+#: gram one document holds). `CROSS JOIN` pins the loop order, so `doc_grams` is searched by its
+#: primary key and each posting row is checked against `documents` — 19 steps at all three
+#: corpus sizes. The rows are identical either way; see ADR-0028's lookup section.
+GRAMS_LOOKUP_SQL = (
+    "SELECT g.doc_id FROM doc_grams g CROSS JOIN documents d"
+    " WHERE d.doc_id = g.doc_id AND g.gram = ?"
+    " AND d.deleted = 0 AND d.superseded = 0"
+)
 INDEX_NAME = "catalog.sqlite"
 BLOB_DIR = "blobs"
 
@@ -417,14 +433,13 @@ class Catalog:
         self._conn.execute(GRAMS_DELETE_SQL, (doc_id,))
 
     def _gram_rowids(self, folded: str) -> set[int]:
-        """Documents holding `folded` as a gram. Exact for a needle of length 1 or 2."""
+        """Documents holding `folded` as a gram. Exact for a needle of length 1 or 2.
+
+        The statement is `GRAMS_LOOKUP_SQL`, named so the probe can plan what ships. Its loop
+        order is pinned to `doc_grams` on purpose — see the constant's comment and ADR-0028.
+        """
         return {
-            row["doc_id"] for row in self._conn.execute(
-                "SELECT g.doc_id FROM doc_grams g"
-                " JOIN documents d ON d.doc_id = g.doc_id"
-                " WHERE g.gram = ? AND d.deleted = 0 AND d.superseded = 0",
-                (folded,),
-            )
+            row["doc_id"] for row in self._conn.execute(GRAMS_LOOKUP_SQL, (folded,))
         }
 
     #: The live trigram documents, and how many there are. Shared by the gram index's

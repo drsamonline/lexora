@@ -214,6 +214,119 @@ def measure_shape(docs: int, chars: int, seed: int = 7) -> dict:
     }
 
 
+# --- the read path: what a short query costs, measured the way the delete was ---------------
+
+#: The corpus sizes the lookup is measured at. Three, because the claim under test is
+#: "constant as the corpus grows" and two points can only show a difference, not a plateau.
+LOOKUP_WALK_SIZES = (2, 16, 64)
+
+#: A gram exactly one document holds, so the posting list stays one row while the corpus grows.
+#: Without it the measurement would be measuring the answer set, not the plan.
+LOOKUP_TARGET_BODY = ("hello world target document body text here ") * 5 + " xqxq "
+LOOKUP_FILLER_BODY = "filler {i} alpha beta gamma delta epsilon zeta eta theta "
+LOOKUP_GRAM = "xq"
+
+#: The statement that shipped before 2026-12-17: the same join as `GRAMS_LOOKUP_SQL`, written
+#: with `JOIN` so SQLite is free to drive from `documents_live`. Kept here as the "before" arm —
+#: a measurement with no before cannot show that a change did anything.
+LOOKUP_BEFORE_SQL = (
+    "SELECT g.doc_id FROM doc_grams g JOIN documents d ON d.doc_id = g.doc_id"
+    " WHERE g.gram = ? AND d.deleted = 0 AND d.superseded = 0"
+)
+
+
+def measure_lookup_walk(root: pathlib.Path | None = None) -> dict:
+    """Is a short query bounded by the gram, or by the corpus?
+
+    ADR-0028 fixed the *write* side: `DELETE ... WHERE doc_id = ?` walked the corpus until it had
+    an index. The read side was never measured, and the worklist row that raised it assumed the
+    cause was the bare statement scanning a `WITHOUT ROWID` table. Measured, that assumption is
+    wrong twice over: `SELECT doc_id FROM doc_grams WHERE gram = ?` plans as
+    `SEARCH doc_grams USING PRIMARY KEY (gram=?)` — a key lookup, never a scan — and the statement
+    that actually ships was the one walking the corpus, because with a plain `JOIN` SQLite drove
+    from `documents_live` and probed `doc_grams_by_doc` once per live document.
+
+    So both arms are measured, on the real `Catalog` at three corpus sizes, with a gram exactly one
+    document holds:
+
+    * `plan` / `vm_steps` for `LOOKUP_BEFORE_SQL` — the statement as it shipped;
+    * `plan` / `vm_steps` for `GRAMS_LOOKUP_SQL` — the shipped one, with the loop order pinned.
+
+    `vm_steps` is SQLite's own work, counted by a progress handler with a granularity of 1, so the
+    figure is the statement's instruction count and not a stopwatch reading. Nothing is written.
+    """
+    from lexora.catalog import GRAMS_LOOKUP_SQL, Catalog
+
+    sizes: dict[str, dict] = {}
+    for fillers in LOOKUP_WALK_SIZES:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(root or tmp) / f"lookup-{fillers}"
+            catalog = Catalog(base / "db", create=True)
+            try:
+                catalog.add("target.txt", LOOKUP_TARGET_BODY.encode(), title="Target",
+                            tokenizer="trigram")
+                for i in range(fillers):
+                    catalog.add(f"filler-{i}.txt",
+                                (LOOKUP_FILLER_BODY.format(i=i) * 3).encode(),
+                                title=f"Filler {i}", tokenizer="trigram")
+                conn = catalog._conn
+                sizes[str(fillers)] = {
+                    "live_documents": conn.execute(
+                        "SELECT COUNT(*) FROM documents WHERE deleted = 0 AND superseded = 0"
+                    ).fetchone()[0],
+                    "grams_in_table": conn.execute("SELECT COUNT(*) FROM doc_grams").fetchone()[0],
+                    "posting_rows": conn.execute(
+                        "SELECT COUNT(*) FROM doc_grams WHERE gram = ?", (LOOKUP_GRAM,)
+                    ).fetchone()[0],
+                    "before": _measure_lookup(conn, LOOKUP_BEFORE_SQL),
+                    "after": _measure_lookup(conn, GRAMS_LOOKUP_SQL),
+                }
+            finally:
+                catalog.close()
+
+    first, last = (sizes[str(n)] for n in (LOOKUP_WALK_SIZES[0], LOOKUP_WALK_SIZES[-1]))
+    corpus_ratio = last["live_documents"] / max(first["live_documents"], 1)
+    before_ratio = last["before"]["vm_steps"] / max(first["before"]["vm_steps"], 1)
+    after_ratio = last["after"]["vm_steps"] / max(first["after"]["vm_steps"], 1)
+    return {
+        "sizes": sizes,
+        "gram": LOOKUP_GRAM,
+        "corpus_ratio": round(corpus_ratio, 2),
+        "before_ratio": round(before_ratio, 2),
+        "after_ratio": round(after_ratio, 2),
+        "the_shipped_lookup_is_bounded_by_the_gram": corpus_ratio > 3 and after_ratio < 1.5,
+        "the_old_join_was_bounded_by_the_corpus": before_ratio > 3,
+        "note": (
+            "vm_steps is SQLite's own work for the statement, counted by a progress handler at "
+            "granularity 1; the posting list is one row at every size, so any growth is the "
+            "plan, not the answer"
+        ),
+    }
+
+
+def _measure_lookup(conn: sqlite3.Connection, statement: str) -> dict:
+    """One statement, one database: what it plans, how much work it spends, what it returns."""
+    plan = " | ".join(str(row[-1]) for row in
+                      conn.execute("EXPLAIN QUERY PLAN " + statement, (LOOKUP_GRAM,)))
+    ticks = [0]
+
+    def count() -> int:
+        ticks[0] += 1
+        return 0
+
+    conn.set_progress_handler(count, 1)
+    try:
+        rows = conn.execute(statement, (LOOKUP_GRAM,)).fetchall()
+    finally:
+        conn.set_progress_handler(None, 0)
+    return {
+        "plan": plan,
+        "rows": len(rows),
+        "vm_steps": ticks[0],
+        "drives_from": "doc_grams" if plan.startswith("SEARCH g USING PRIMARY KEY") else "documents",
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=pathlib.Path, default=None)
@@ -251,6 +364,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  doc_grams_by_doc: {ic['index_bytes']:,} B = "
               f"{ic['index_percent_of_table']}% of the {ic['table_bytes']:,} B table "
               f"({ic['index_bytes_per_row']} B/row) · plan: {ic['delete_plan']}")
+
+    lookup = measure_lookup_walk()
+    results["lookup"] = lookup
+    print("\n=== the read path: one gram, one posting row, three corpora ===")
+    for size in lookup["sizes"].values():
+        before, after = size["before"], size["after"]
+        print(f"  {size['live_documents']:3d} live docs · {size['grams_in_table']:6,} gram rows · "
+              f"posting={size['posting_rows']} · "
+              f"before: {before['vm_steps']:4d} steps ({before['drives_from']}) · "
+              f"after: {after['vm_steps']:4d} steps ({after['drives_from']})")
+    print(f"  corpus ×{lookup['corpus_ratio']} · old join ×{lookup['before_ratio']} · "
+          f"shipped ×{lookup['after_ratio']}")
 
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
