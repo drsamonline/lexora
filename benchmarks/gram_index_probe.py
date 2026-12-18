@@ -327,6 +327,148 @@ def _measure_lookup(conn: sqlite3.Connection, statement: str) -> dict:
     }
 
 
+def _measure_sql(conn: sqlite3.Connection, statement: str, params: tuple = ()) -> dict:
+    """One statement, one database: what it plans, how much work it spends, what it returns."""
+    plan = " | ".join(str(row[-1]) for row in
+                      conn.execute("EXPLAIN QUERY PLAN " + statement, params))
+    ticks = [0]
+
+    def count() -> int:
+        ticks[0] += 1
+        return 0
+
+    conn.set_progress_handler(count, 1)
+    try:
+        rows = conn.execute(statement, params).fetchall()
+    finally:
+        conn.set_progress_handler(None, 0)
+    return {
+        "plan": plan,
+        "rows": len(rows),
+        "vm_steps": ticks[0],
+        "drives_from": "doc_grams" if plan.startswith("SEARCH g USING PRIMARY KEY") else "documents",
+    }
+
+
+def _measure_lookup(conn: sqlite3.Connection, statement: str) -> dict:
+    return _measure_sql(conn, statement, (LOOKUP_GRAM,))
+
+
+# --- the other half of a short query: the uncovered walk ------------------------------------
+
+#: The same three corpus sizes the lookup is measured at, so the two halves of one short query
+#: can be read against a single corpus ratio instead of two.
+UNCOVERED_WALK_SIZES = LOOKUP_WALK_SIZES
+
+
+def measure_uncovered_walk(root: pathlib.Path | None = None) -> dict:
+    """Is the walk that finds uncovered documents bounded by anything, and what did the count cost?
+
+    `_gram_uncovered()` asks which live trigram documents hold no gram — a set difference between
+    `documents` and `doc_grams(doc_id)`. No index answers a difference, so the walk is the live
+    documents either way; what was never measured is that it runs on EVERY short query, and that
+    it used to run **twice**: `COUNT(*)` for a total, then a `LIMIT`ed read of the same rows. The
+    total was only ever compared against the limit, so the second walk bought nothing.
+
+    Three arms on the real `Catalog` at 3 / 17 / 65 live documents, every document trigram-tokenised:
+
+    * `before` — `GRAMS_UNCOVERED_COUNT_SQL` then `GRAMS_UNCOVERED_ROWS_SQL`, as it shipped;
+    * `after` — `GRAMS_UNCOVERED_ROWS_SQL` alone, one row beyond the limit (what ships now);
+    * the same two with exactly ONE document's grams dropped, which is the state the walk exists
+      to find — a catalog that was never backfilled, or a blob that failed verification.
+
+    `vm_steps` is SQLite's own work, counted by a progress handler at granularity 1, the same
+    instrument the lookup half uses. Nothing is written to the catalog being measured.
+    """
+    from lexora.catalog import (
+        GRAMS_UNCOVERED_COUNT_SQL,
+        GRAMS_UNCOVERED_ROWS_SQL,
+        SHORT_QUERY_SCAN_LIMIT,
+        Catalog,
+    )
+
+    rows_limit = SHORT_QUERY_SCAN_LIMIT + 1
+
+    def arms(conn: sqlite3.Connection) -> dict:
+        count_arm = _measure_sql(conn, GRAMS_UNCOVERED_COUNT_SQL)
+        rows_arm = _measure_sql(conn, GRAMS_UNCOVERED_ROWS_SQL, (rows_limit,))
+        shipped = _measure_sql(conn, GRAMS_UNCOVERED_ROWS_SQL, (rows_limit,))
+        return {
+            "before": {
+                "plan": rows_arm["plan"],
+                "count_plan": count_arm["plan"],
+                "count_rows": count_arm["rows"],
+                "rows": rows_arm["rows"],
+                "vm_steps": count_arm["vm_steps"] + rows_arm["vm_steps"],
+                "count_vm_steps": count_arm["vm_steps"],
+                "rows_vm_steps": rows_arm["vm_steps"],
+            },
+            "after": shipped,
+        }
+
+    sizes: dict[str, dict] = {}
+    for fillers in UNCOVERED_WALK_SIZES:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(root or tmp) / f"uncovered-{fillers}"
+            catalog = Catalog(base / "db", create=True)
+            try:
+                catalog.add("target.txt", LOOKUP_TARGET_BODY.encode(), title="Target",
+                            tokenizer="trigram")
+                for i in range(fillers):
+                    catalog.add(f"filler-{i}.txt",
+                                (LOOKUP_FILLER_BODY.format(i=i) * 3).encode(),
+                                title=f"Filler {i}", tokenizer="trigram")
+                conn = catalog._conn
+                live = conn.execute(
+                    "SELECT COUNT(*) FROM documents WHERE deleted = 0 AND superseded = 0"
+                ).fetchone()[0]
+                covered = arms(conn)
+
+                # Exactly one document loses its grams: the state the walk is looking for.
+                victim = conn.execute(
+                    "SELECT doc_id FROM documents WHERE path = 'filler-0.txt'"
+                ).fetchone()[0]
+                catalog._grams_delete(victim)
+                one_uncovered = arms(conn)
+                sizes[str(fillers)] = {
+                    "live_documents": live,
+                    "grams_in_table": conn.execute(
+                        "SELECT COUNT(*) FROM doc_grams"
+                    ).fetchone()[0],
+                    "covered": covered,
+                    "one_uncovered": one_uncovered,
+                }
+            finally:
+                catalog.close()
+
+    first, last = (sizes[str(n)] for n in (UNCOVERED_WALK_SIZES[0], UNCOVERED_WALK_SIZES[-1]))
+    corpus_ratio = last["live_documents"] / max(first["live_documents"], 1)
+    before_ratio = last["covered"]["before"]["vm_steps"] / max(
+        first["covered"]["before"]["vm_steps"], 1
+    )
+    after_ratio = last["covered"]["after"]["vm_steps"] / max(
+        first["covered"]["after"]["vm_steps"], 1
+    )
+    return {
+        "sizes": sizes,
+        "corpus_ratio": round(corpus_ratio, 2),
+        "before_ratio": round(before_ratio, 2),
+        "after_ratio": round(after_ratio, 2),
+        "steps_per_live_document": round(
+            last["covered"]["after"]["vm_steps"] / max(last["live_documents"], 1), 2
+        ),
+        "the_walk_is_bounded_by_the_corpus": after_ratio > 3,
+        "the_count_walked_the_documents_a_second_time": before_ratio > 3,
+        "note": (
+            "vm_steps is SQLite's own work for the statement, counted by a progress handler at "
+            "granularity 1. The before arm is the two statements that shipped (COUNT then a "
+            "LIMITed read of the same rows), summed; the after arm is the single LIMIT+1 read "
+            "that ships now. 'covered' is the normal catalog; 'one_uncovered' drops one "
+            "document's grams, which is the state the walk exists to find"
+        ),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=pathlib.Path, default=None)
@@ -376,6 +518,20 @@ def main(argv: list[str] | None = None) -> int:
               f"after: {after['vm_steps']:4d} steps ({after['drives_from']})")
     print(f"  corpus ×{lookup['corpus_ratio']} · old join ×{lookup['before_ratio']} · "
           f"shipped ×{lookup['after_ratio']}")
+
+    uncovered = measure_uncovered_walk()
+    results["uncovered"] = uncovered
+    print("\n=== the other half of a short query: which documents the index does not hold ===")
+    for size in uncovered["sizes"].values():
+        cov = size["covered"]
+        print(f"  {size['live_documents']:3d} live docs · {size['grams_in_table']:6,} gram rows · "
+              f"covered: before {cov['before']['vm_steps']:5d} steps "
+              f"(count {cov['before']['count_vm_steps']:d} + rows "
+              f"{cov['before']['rows_vm_steps']:d}) · after {cov['after']['vm_steps']:5d} steps · "
+              f"1 uncovered → {size['one_uncovered']['after']['rows']} row(s)")
+    print(f"  corpus ×{uncovered['corpus_ratio']} · before ×{uncovered['before_ratio']} · "
+          f"after ×{uncovered['after_ratio']} · "
+          f"{uncovered['steps_per_live_document']} steps per live document")
 
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

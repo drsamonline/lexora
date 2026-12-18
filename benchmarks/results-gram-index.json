@@ -224,5 +224,130 @@
     "the_shipped_lookup_is_bounded_by_the_gram": true,
     "the_old_join_was_bounded_by_the_corpus": true,
     "note": "vm_steps is SQLite's own work for the statement, counted by a progress handler at granularity 1; the posting list is one row at every size, so any growth is the plan, not the answer"
+  },
+  "uncovered": {
+    "sizes": {
+      "2": {
+        "live_documents": 3,
+        "grams_in_table": 134,
+        "covered": {
+          "before": {
+            "plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "count_plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING COVERING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "count_rows": 1,
+            "rows": 0,
+            "vm_steps": 119,
+            "count_vm_steps": 59,
+            "rows_vm_steps": 60
+          },
+          "after": {
+            "plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "rows": 0,
+            "vm_steps": 60,
+            "drives_from": "documents"
+          }
+        },
+        "one_uncovered": {
+          "before": {
+            "plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "count_plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING COVERING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "count_rows": 1,
+            "rows": 1,
+            "vm_steps": 132,
+            "count_vm_steps": 62,
+            "rows_vm_steps": 70
+          },
+          "after": {
+            "plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "rows": 1,
+            "vm_steps": 70,
+            "drives_from": "documents"
+          }
+        }
+      },
+      "16": {
+        "live_documents": 17,
+        "grams_in_table": 1097,
+        "covered": {
+          "before": {
+            "plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "count_plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING COVERING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "count_rows": 1,
+            "rows": 0,
+            "vm_steps": 539,
+            "count_vm_steps": 269,
+            "rows_vm_steps": 270
+          },
+          "after": {
+            "plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "rows": 0,
+            "vm_steps": 270,
+            "drives_from": "documents"
+          }
+        },
+        "one_uncovered": {
+          "before": {
+            "plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "count_plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING COVERING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "count_rows": 1,
+            "rows": 1,
+            "vm_steps": 552,
+            "count_vm_steps": 272,
+            "rows_vm_steps": 280
+          },
+          "after": {
+            "plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "rows": 1,
+            "vm_steps": 280,
+            "drives_from": "documents"
+          }
+        }
+      },
+      "64": {
+        "live_documents": 65,
+        "grams_in_table": 4453,
+        "covered": {
+          "before": {
+            "plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "count_plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING COVERING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "count_rows": 1,
+            "rows": 0,
+            "vm_steps": 1979,
+            "count_vm_steps": 989,
+            "rows_vm_steps": 990
+          },
+          "after": {
+            "plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "rows": 0,
+            "vm_steps": 990,
+            "drives_from": "documents"
+          }
+        },
+        "one_uncovered": {
+          "before": {
+            "plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "count_plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING COVERING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "count_rows": 1,
+            "rows": 1,
+            "vm_steps": 1992,
+            "count_vm_steps": 992,
+            "rows_vm_steps": 1000
+          },
+          "after": {
+            "plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "rows": 1,
+            "vm_steps": 1000,
+            "drives_from": "documents"
+          }
+        }
+      }
+    },
+    "corpus_ratio": 21.67,
+    "before_ratio": 16.63,
+    "after_ratio": 16.5,
+    "steps_per_live_document": 15.23,
+    "the_walk_is_bounded_by_the_corpus": true,
+    "the_count_walked_the_documents_a_second_time": true,
+    "note": "vm_steps is SQLite's own work for the statement, counted by a progress handler at granularity 1. The before arm is the two statements that shipped (COUNT then a LIMITed read of the same rows), summed; the after arm is the single LIMIT+1 read that ships now. 'covered' is the normal catalog; 'one_uncovered' drops one document's grams, which is the state the walk exists to find"
   }
 }

@@ -308,3 +308,159 @@ def test_the_method_runs_the_named_statement_and_not_a_copy() -> None:
     assert "SELECT" not in code.upper(), (
         "_gram_rowids carries SQL of its own, so the planned statement is no longer the shipped one"
     )
+
+
+# --- the OTHER half of a short query: the walk that finds uncovered documents ---------------
+
+
+def test_the_uncovered_walk_is_in_the_artifact(artifact) -> None:
+    """The row said "measure it before deciding anything about it". This is the measurement."""
+    uncovered = artifact["uncovered"]
+    assert set(uncovered["sizes"]) == {str(n) for n in probe.UNCOVERED_WALK_SIZES}
+    for label, size in uncovered["sizes"].items():
+        for arm in ("covered", "one_uncovered"):
+            before, after = size[arm]["before"], size[arm]["after"]
+            assert before["vm_steps"] > 0, f"{label}/{arm}: no work was counted"
+            assert after["vm_steps"] > 0, f"{label}/{arm}: no work was counted"
+            assert before["plan"], f"{label}/{arm}: no plan was recorded"
+            assert before["count_plan"], f"{label}/{arm}: the retired count has no plan"
+        # The normal catalog is covered, so the walk finds nothing to scan.
+        assert size["covered"]["after"]["rows"] == 0, label
+        # One document without grams is exactly what the walk exists to find.
+        assert size["one_uncovered"]["after"]["rows"] == 1, label
+        assert size["one_uncovered"]["before"]["count_rows"] == 1, label
+
+
+def test_the_uncovered_walk_is_bounded_by_the_corpus_and_the_count_doubled_it(artifact) -> None:
+    """The finding, held as a number: a set difference cannot be indexed away, and the COUNT was
+    a second walk of the same documents for a total nothing used as a total.
+
+    Both halves matter, and they point in different directions — which is why the row asked for a
+    measurement rather than a fix. The slope is unchanged (the walk is the corpus either way), and
+    the work is halved (the count is gone). A test that asserted only the halving would pass a
+    change that made the walk quadratic; one that asserted only the slope would pass a change that
+    put the count back.
+    """
+    uncovered = artifact["uncovered"]
+    assert uncovered["corpus_ratio"] > 3, "the corpora are not far enough apart to measure a slope"
+    assert uncovered["after_ratio"] > 3, (
+        f"the shipped walk now costs x{uncovered['after_ratio']} over a x"
+        f"{uncovered['corpus_ratio']} corpus — if this is a plateau, the finding changed and "
+        "ADR-0028 must say so"
+    )
+    sizes = uncovered["sizes"]
+    last = sizes[str(probe.UNCOVERED_WALK_SIZES[-1])]["covered"]
+    ratio = last["before"]["vm_steps"] / last["after"]["vm_steps"]
+    assert 1.8 <= ratio <= 2.2, (
+        f"the retired count cost x{ratio:.2f} of the walk at {probe.UNCOVERED_WALK_SIZES[-1]} "
+        "fillers — it was a second walk of the same documents, so the ratio should be ~2"
+    )
+
+
+def test_the_short_query_runs_one_statement_and_not_two(tmp_path) -> None:
+    """What ships is one statement. The trace says so, not the docstring.
+
+    `_gram_uncovered` used to execute `GRAMS_UNCOVERED_COUNT_SQL` and then `GRAMS_UNCOVERED_ROWS_SQL`.
+    The count is only ever compared against the limit, so it bought nothing and walked every live
+    document a second time. A source-reading test would pass a copy of the SQL pasted back in; a
+    trace callback sees what SQLite was actually asked to run.
+    """
+    from lexora.catalog import Catalog
+
+    with Catalog(tmp_path / "db", create=True) as catalog:
+        catalog.add("a.txt", b"alpha beta gamma delta", tokenizer="trigram")
+        seen: list[str] = []
+        catalog._conn.set_trace_callback(seen.append)
+        try:
+            missing, total = catalog._gram_uncovered()
+        finally:
+            catalog._conn.set_trace_callback(None)
+    statements = [s for s in seen if "doc_grams" in s or "COUNT" in s.upper()]
+    assert missing == [] and total == 0, "the catalog is covered, so nothing is uncovered"
+    assert len(statements) == 1, f"the walk ran {len(statements)} statements: {statements}"
+    assert "COUNT" not in statements[0].upper(), (
+        "the retired COUNT(*) is back — it walks the live documents a second time"
+    )
+    assert "LIMIT" in statements[0].upper(), (
+        "the walk is unbounded: it must fetch LIMIT + 1 rows so a truncated answer is known"
+    )
+
+
+def test_the_extra_row_is_what_reports_truncation(tmp_path, monkeypatch) -> None:
+    """The contract the LIMIT + 1 fetch carries: exact up to the limit, "at least" beyond it.
+
+    Three uncovered documents and a limit of two: the caller must see two rows (so it scans two),
+    a total above two (so it says the answer is partial), and `last_search_truncated is True`. Fetch
+    LIMIT rows instead of LIMIT + 1 and the total equals the row count, the flag never fires, and a
+    partial answer looks complete — the exact failure `last_search_truncated` exists to prevent.
+    """
+    from lexora import catalog as cat_mod
+    from lexora.catalog import Catalog
+
+    monkeypatch.setattr(cat_mod, "SHORT_QUERY_SCAN_LIMIT", 2)
+    with Catalog(tmp_path / "db", create=True) as catalog:
+        for name, body in (("a.txt", "今天天气很好"), ("b.txt", "我们一起去"),
+                           ("c.txt", "公园散步")):
+            catalog.add(name, body.encode(), tokenizer="trigram")
+        catalog._conn.execute("DELETE FROM doc_grams")
+        missing, total = catalog._gram_uncovered()
+        assert len(missing) == 2, f"the limit did not bound the rows: {len(missing)}"
+        assert total == 3, f"the total should be the row count beyond the limit, got {total}"
+        assert catalog.search("公园") == []
+        assert catalog.last_search_truncated is True
+
+
+def test_the_artifact_uncovered_walk_has_not_drifted(artifact) -> None:
+    """Re-measure the smallest corpus and compare. `vm_steps` is deterministic, so no tolerance."""
+    measured = probe.measure_uncovered_walk()
+    for label in (str(probe.UNCOVERED_WALK_SIZES[0]), str(probe.UNCOVERED_WALK_SIZES[-1])):
+        recorded = artifact["uncovered"]["sizes"][label]["covered"]
+        now = measured["sizes"][label]["covered"]
+        assert now["after"]["vm_steps"] == recorded["after"]["vm_steps"], (
+            f"the shipped walk now costs {now['after']['vm_steps']} steps at {label} fillers where "
+            f"the artifact says {recorded['after']['vm_steps']} — re-run the probe and re-read "
+            "ADR-0028"
+        )
+        assert now["before"]["count_vm_steps"] == recorded["before"]["count_vm_steps"], (
+            f"the retired count now costs {now['before']['count_vm_steps']} steps at {label} "
+            f"fillers where the artifact says {recorded['before']['count_vm_steps']}"
+        )
+        assert now["before"]["vm_steps"] == recorded["before"]["vm_steps"], (
+            f"the before arm now totals {now['before']['vm_steps']} steps at {label} fillers where "
+            f"the artifact says {recorded['before']['vm_steps']} — the arm that is supposed to be "
+            "two statements no longer adds them up"
+        )
+
+
+def test_the_adr_quotes_the_measured_uncovered_walk(artifact) -> None:
+    """ADR-0028's uncovered section must print the artifact's own figures, or it is prose.
+
+    Each figure is asserted in the shape the table uses — `**N** steps`, and the before arm as
+    `(count + rows)` — because a bare number is satisfied by any other cell that happens to contain
+    it: the first draft of this test asserted only that `990` appeared somewhere, and `(989 + 990)`
+    is somewhere. The mutation that edits the table's `after` cell to a number the artifact does not
+    produce now goes red.
+    """
+    text = ADR_0028.read_text(encoding="utf-8")
+    for label, size in artifact["uncovered"]["sizes"].items():
+        before, after = size["covered"]["before"], size["covered"]["after"]
+        assert f"**{after['vm_steps']:,}** steps" in text, (
+            f"ADR-0028 does not quote the shipped walk's {after['vm_steps']:,} steps for the "
+            f"{label}-filler corpus"
+        )
+        assert f"**{before['vm_steps']:,}** steps" in text, (
+            f"ADR-0028 does not quote the retired pair's {before['vm_steps']:,} steps for the "
+            f"{label}-filler corpus"
+        )
+        assert f"({before['count_vm_steps']:,} + {before['rows_vm_steps']:,})" in text, (
+            f"ADR-0028 does not show the count and the rows apart ({before['count_vm_steps']:,} + "
+            f"{before['rows_vm_steps']:,}) for the {label}-filler corpus"
+        )
+    uncovered = artifact["uncovered"]
+    assert f"×{uncovered['after_ratio']}" in text, (
+        f"ADR-0028 does not quote ×{uncovered['after_ratio']}, the walk's growth"
+    )
+    assert f"{uncovered['steps_per_live_document']} VM steps per live document" in text, (
+        "ADR-0028 does not quote the per-document cost, which is the number the open question "
+        "turns on"
+    )

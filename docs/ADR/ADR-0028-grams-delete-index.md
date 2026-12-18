@@ -93,6 +93,54 @@ both paths, or does the lookup need its own?" — is that neither is needed: `do
 the delete, the primary key serves the lookup, and the read path's problem was the loop order rather
 than a missing structure.
 
+## What the other half of a short query costs: a set difference, walked twice (measured 2026-12-18)
+
+The lookup above is now bounded by the gram. The statement beside it in `_short_query` is not, and
+had never been measured: `_gram_uncovered()` asks **which live trigram documents hold no gram** —
+the set difference between `documents` and `doc_grams(doc_id)` — and it ran on every short query.
+
+It ran **twice**. `SELECT COUNT(*)` for a total, then a `LIMIT`ed read of the same rows; the total
+was only ever compared against the limit (`total_missing > len(missing)`), so the second walk bought
+nothing. Measured the same way as the lookup — the real `Catalog`, three corpus sizes, `vm_steps`
+from a progress handler at granularity 1 (`measure_uncovered_walk()` in
+`benchmarks/gram_index_probe.py` → the `uncovered` block of `benchmarks/results-gram-index.json`):
+
+| live documents | `doc_grams` rows | before (`COUNT` + rows) | now (one `LIMIT + 1` read) |
+|---|---|---|---|
+| 3 | 134 | **119** steps (59 + 60) | **60** steps |
+| 17 | 1,097 | **539** steps (269 + 270) | **270** steps |
+| 65 | 4,453 | **1,979** steps (989 + 990) | **990** steps |
+
+The two findings point in opposite directions, which is why the row asked for a measurement before
+a decision:
+
+- **The walk is the corpus, and no index changes that.** A ×21.67 corpus costs ×16.50 the work,
+  **15.23 VM steps per live document** on every short query. The plan is
+  `SEARCH d USING INDEX documents_live (deleted=? AND superseded=?)` → `CORRELATED SCALAR SUBQUERY 1`
+  → `SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?)`: `doc_grams_by_doc` answers "does
+  *this* document have grams" and is already used, but a **difference** has no index to seek — every
+  live document must be visited to prove it is covered. This is not the lookup's defect in another
+  place; it is the shape of the question.
+- **The count was pure duplication.** Removing it halves the work at every size (×1.98 at 65 live
+  documents) and leaves the slope untouched (×16.63 → ×16.50), which is what a second walk of the
+  same rows looks like: same growth, twice the constant.
+
+So the change is one statement and no schema: `GRAMS_UNCOVERED_ROWS_SQL` fetches
+`SHORT_QUERY_SCAN_LIMIT + 1` rows, the extra row is what proves the limit bit, and
+`GRAMS_UNCOVERED_COUNT_SQL` is retired — kept in the module only so the probe can plan the statement
+that was retired, exactly as it plans `GRAMS_LOOKUP_SQL`. `_gram_uncovered` now returns the rows and
+"how many there are at least" (exact up to the limit, `limit + 1` beyond it), which is all the caller
+ever asked. `LIVE_TRIGRAM_WHERE` became one module constant so the backfill, the scan and this walk
+cannot disagree about which documents are in scope.
+
+**What this does not fix, stated as the number it is:** a short query still pays ~15 VM steps per
+live document to prove the index is complete. At 65 documents that is 990 steps — invisible; at
+100,000 it is ~1.5 M, which is not. Making it go away needs coverage to be *recorded* rather than
+re-derived (a per-document "indexed" flag, or a counter maintained by `_grams_insert` /
+`_grams_delete`), and that is a schema change with its own failure modes — a counter that drifts is
+a silent wrong answer, which is worse than a walk. It is recorded here as the open question rather
+than guessed at, and it is the next increment on the worklist row.
+
 ## Decision
 
 1. `doc_grams_by_doc` — `CREATE INDEX IF NOT EXISTS doc_grams_by_doc ON doc_grams(doc_id)` — is

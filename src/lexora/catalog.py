@@ -161,6 +161,35 @@ GRAMS_LOOKUP_SQL = (
     " WHERE d.doc_id = g.doc_id AND g.gram = ?"
     " AND d.deleted = 0 AND d.superseded = 0"
 )
+#: The live trigram documents. One definition, shared by the gram index's backfill, the
+#: short-query scan and the uncovered probe, so no two of them can disagree about which
+#: documents the short-query path is responsible for.
+LIVE_TRIGRAM_WHERE = (
+    " FROM documents d JOIN blobs b ON b.sha256 = d.blob_sha256"
+    " WHERE d.deleted = 0 AND d.superseded = 0 AND d.tokenizer = 'trigram'"
+)
+
+#: The question a short query has to answer before it may trust the gram index alone: which
+#: live trigram documents hold **no** gram at all? It is a set difference between `documents`
+#: and `doc_grams(doc_id)`, so it cannot be answered from an index — `doc_grams_by_doc` says
+#: "does THIS document have grams", once per document, and the walk is the corpus either way.
+#: That is measured, not assumed: `measure_uncovered_walk()` in the gram-index probe carries
+#: the before and after arms, and ADR-0028 quotes them.
+#:
+#: `_gram_uncovered` used to run `..._COUNT_SQL` and then `..._ROWS_SQL`, i.e. it walked the
+#: live documents twice on every short query, for a total that was only ever compared against
+#: the limit. It now runs `..._ROWS_SQL` alone, one row beyond the limit, so a truncated answer
+#: is known from the rows themselves. The count statement is kept because the probe plans the
+#: statement that was retired, the same way it plans `GRAMS_LOOKUP_SQL`.
+GRAMS_UNCOVERED_WHERE = LIVE_TRIGRAM_WHERE + (
+    " AND NOT EXISTS (SELECT 1 FROM doc_grams g WHERE g.doc_id = d.doc_id)"
+)
+GRAMS_UNCOVERED_COUNT_SQL = "SELECT COUNT(*)" + GRAMS_UNCOVERED_WHERE
+GRAMS_UNCOVERED_ROWS_SQL = (
+    "SELECT d.doc_id, d.path, d.title, d.blob_sha256, b.archive_rel"
+    + GRAMS_UNCOVERED_WHERE
+    + " ORDER BY d.doc_id LIMIT ?"
+)
 INDEX_NAME = "catalog.sqlite"
 BLOB_DIR = "blobs"
 
@@ -445,10 +474,7 @@ class Catalog:
     #: The live trigram documents, and how many there are. Shared by the gram index's
     #: backfill and the scan so the two can never disagree about which documents the
     #: short-query path is responsible for.
-    _LIVE_TRIGRAM_WHERE = (
-        " FROM documents d JOIN blobs b ON b.sha256 = d.blob_sha256"
-        " WHERE d.deleted = 0 AND d.superseded = 0 AND d.tokenizer = 'trigram'"
-    )
+    _LIVE_TRIGRAM_WHERE = LIVE_TRIGRAM_WHERE
 
     def _live_trigram_rows(self, limit: int | None = None) -> tuple[list, int]:
         total = self._conn.execute(
@@ -464,24 +490,24 @@ class Catalog:
         return list(self._conn.execute(sql + " LIMIT ?", (limit,))), total
 
     def _gram_uncovered(self) -> tuple[list, int]:
-        """Live trigram documents with no grams yet, and how many there are.
+        """Live trigram documents with no grams yet, and how many there are at least.
 
         This is the honest definition of "what the index cannot answer": a document
         with no rows in `doc_grams`. Every document has a path, so a gram-indexed
         document always has at least one row — an empty set means "not indexed",
         never "indexed and empty".
+
+        One statement, `GRAMS_UNCOVERED_ROWS_SQL`, fetching `SHORT_QUERY_SCAN_LIMIT + 1`
+        rows: the extra row is what proves the limit bit, so the retired `COUNT(*)` — which
+        walked the same live documents a second time for a number nothing used as a number —
+        is not run at all. The total returned is therefore exact up to the limit and
+        "more than the limit" beyond it, which is all the caller ever asks. ADR-0028
+        quotes what the walk costs either way.
         """
-        where = (
-            self._LIVE_TRIGRAM_WHERE
-            + " AND NOT EXISTS (SELECT 1 FROM doc_grams g WHERE g.doc_id = d.doc_id)"
-        )
-        total = self._conn.execute("SELECT COUNT(*)" + where).fetchone()[0]
         rows = self._conn.execute(
-            "SELECT d.doc_id, d.path, d.title, d.blob_sha256, b.archive_rel" + where
-            + " ORDER BY d.doc_id LIMIT ?",
-            (SHORT_QUERY_SCAN_LIMIT,),
+            GRAMS_UNCOVERED_ROWS_SQL, (SHORT_QUERY_SCAN_LIMIT + 1,)
         ).fetchall()
-        return list(rows), total
+        return list(rows[:SHORT_QUERY_SCAN_LIMIT]), len(rows)
 
     def _backfill_grams(self) -> None:
         """Build the gram index for documents that predate it (schema v2 -> v3).
@@ -771,10 +797,10 @@ class Catalog:
         if len(folded) > SHORT_QUERY_GRAM_MAX:
             return self._short_query_scan(query)
         found = self._gram_rowids(folded)
-        missing, total_missing = self._gram_uncovered()
+        missing, total_missing_at_least = self._gram_uncovered()
         if missing:
             found |= set(self._scan_rows(missing, folded))
-            self.last_search_truncated = total_missing > len(missing)
+            self.last_search_truncated = total_missing_at_least > len(missing)
         return sorted(found)
 
     def _scan_rows(self, rows: list, folded: str) -> list[int]:

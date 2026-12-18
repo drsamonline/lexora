@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+**Fixed: the walk that proves the gram index is complete ran twice on every short query, and it had
+never been measured.** `_gram_uncovered()` asks which live trigram documents hold no gram — the set
+difference between `documents` and `doc_grams(doc_id)` — and it did it with `SELECT COUNT(*)` for a
+total, then a `LIMIT`ed read of the same rows. The total was only ever compared against the limit, so
+the second walk bought nothing. Measured on the real `Catalog` at 3 / 17 / 65 live documents: **119 →
+539 → 1,979 VM steps** as it shipped, **60 → 270 → 990** as one `LIMIT + 1` read, i.e. the count was
+×1.98 of the work at 65 live documents. The slope did not move (×16.63 → ×16.50 over a ×21.67
+corpus), and that is the finding rather than a disappointment: a difference between two tables has
+no index to seek, so the walk is the corpus either way — **15.23 VM steps per live document on every
+short query**. That number is now in ADR-0028, with what it would take to remove it (record coverage
+instead of re-deriving it, a schema change with its own silent-wrong-answer failure mode) and why it
+was not done in the same commit. `measure_uncovered_walk()` in `benchmarks/gram_index_probe.py`
+carries both arms plus a one-uncovered-document case in `benchmarks/results-gram-index.json`;
+`LIVE_TRIGRAM_WHERE` became one module constant so the backfill, the scan and the walk cannot
+disagree about scope. Six tests, five mutations each red on its own assertion (the `LIMIT` fetch, the
+count put back, the artifact's after arm, the before arm that forgets to add the count, an ADR figure
+the artifact does not produce). Suite **907 → 913 passed**, the same 7 environment failures; ruff
+holds at 81 pre-existing.
+
 **Fixed: a one- or two-character query walked every live document, and the index was not the
 problem.** The worklist row said the cause was `SELECT doc_id FROM doc_grams WHERE gram = ?` scanning
 a `WITHOUT ROWID` table. Measured first, it does not: that statement plans as
