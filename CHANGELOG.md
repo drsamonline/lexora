@@ -21,7 +21,8 @@ count put back, the artifact's after arm, the before arm that forgets to add the
 the artifact does not produce). The first drift guard asserted the artifact's exact `vm_steps` and
 went red in CI on this commit — 70 steps where this sandbox measured 59, same statement, same data —
 because `vm_steps` is SQLite's instruction count and belongs to the SQLite BUILD; it now compares the
-plan, the rows and the before/after ratio, which is what the finding actually is. Suite **907 → 913 passed**, the same 7 environment failures; ruff
+plan, the rows and the before/after ratio (as a band, 1.2–3.0: CI's SQLite measured ×2.55 at the
+smallest corpus where this sandbox measures ×1.98), which is what the finding actually is. Suite **907 → 913 passed**, the same 7 environment failures; ruff
 holds at 81 pre-existing.
 
 **Fixed: a one- or two-character query walked every live document, and the index was not the
