@@ -18,7 +18,10 @@ carries both arms plus a one-uncovered-document case in `benchmarks/results-gram
 `LIVE_TRIGRAM_WHERE` became one module constant so the backfill, the scan and the walk cannot
 disagree about scope. Six tests, five mutations each red on its own assertion (the `LIMIT` fetch, the
 count put back, the artifact's after arm, the before arm that forgets to add the count, an ADR figure
-the artifact does not produce). Suite **907 → 913 passed**, the same 7 environment failures; ruff
+the artifact does not produce). The first drift guard asserted the artifact's exact `vm_steps` and
+went red in CI on this commit — 70 steps where this sandbox measured 59, same statement, same data —
+because `vm_steps` is SQLite's instruction count and belongs to the SQLite BUILD; it now compares the
+plan, the rows and the before/after ratio, which is what the finding actually is. Suite **907 → 913 passed**, the same 7 environment failures; ruff
 holds at 81 pre-existing.
 
 **Fixed: a one- or two-character query walked every live document, and the index was not the

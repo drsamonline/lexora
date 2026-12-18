@@ -410,25 +410,36 @@ def test_the_extra_row_is_what_reports_truncation(tmp_path, monkeypatch) -> None
         assert catalog.last_search_truncated is True
 
 
-def test_the_artifact_uncovered_walk_has_not_drifted(artifact) -> None:
-    """Re-measure the smallest corpus and compare. `vm_steps` is deterministic, so no tolerance."""
+def test_the_uncovered_walk_still_plans_the_same_statements() -> None:
+    """Re-measure and compare the PLAN, the rows and the halving — never the absolute steps.
+
+    The first version of this test asserted the artifact's exact `vm_steps` and went red in CI on
+    the very commit that added it: 70 steps where this sandbox measured 59, for the same statement
+    on the same data. `vm_steps` is SQLite's instruction count, so it belongs to the SQLite BUILD
+    and not to this repository; the lookup half's tests compare ratios for exactly that reason. What
+    is portable is the plan text, the row counts, and the ratio between the two arms — and the ratio
+    is the finding, so it is asserted at every size rather than at one.
+    """
     measured = probe.measure_uncovered_walk()
-    for label in (str(probe.UNCOVERED_WALK_SIZES[0]), str(probe.UNCOVERED_WALK_SIZES[-1])):
-        recorded = artifact["uncovered"]["sizes"][label]["covered"]
-        now = measured["sizes"][label]["covered"]
-        assert now["after"]["vm_steps"] == recorded["after"]["vm_steps"], (
-            f"the shipped walk now costs {now['after']['vm_steps']} steps at {label} fillers where "
-            f"the artifact says {recorded['after']['vm_steps']} — re-run the probe and re-read "
-            "ADR-0028"
+    recorded = json.loads(ARTIFACT.read_text(encoding="utf-8"))["uncovered"]
+    for label, size in measured["sizes"].items():
+        rec = recorded["sizes"][label]
+        assert size["covered"]["after"]["plan"] == rec["covered"]["after"]["plan"], (
+            f"{label}: the shipped walk now plans {size['covered']['after']['plan']} where the "
+            f"artifact plans {rec['covered']['after']['plan']} — re-read ADR-0028"
         )
-        assert now["before"]["count_vm_steps"] == recorded["before"]["count_vm_steps"], (
-            f"the retired count now costs {now['before']['count_vm_steps']} steps at {label} "
-            f"fillers where the artifact says {recorded['before']['count_vm_steps']}"
+        assert size["covered"]["before"]["count_plan"] == rec["covered"]["before"]["count_plan"], (
+            f"{label}: the retired count's plan moved, so the probe no longer plans the statement "
+            "that was retired"
         )
-        assert now["before"]["vm_steps"] == recorded["before"]["vm_steps"], (
-            f"the before arm now totals {now['before']['vm_steps']} steps at {label} fillers where "
-            f"the artifact says {recorded['before']['vm_steps']} — the arm that is supposed to be "
-            "two statements no longer adds them up"
+        assert size["covered"]["after"]["rows"] == 0, f"{label}: a covered catalog found uncovered rows"
+        assert size["one_uncovered"]["after"]["rows"] == 1, f"{label}: the walk missed the one gap"
+        assert size["one_uncovered"]["before"]["count_rows"] == 1, label
+        before, after = size["covered"]["before"]["vm_steps"], size["covered"]["after"]["vm_steps"]
+        ratio = before / max(after, 1)
+        assert 1.7 <= ratio <= 2.3, (
+            f"{label}: the retired pair costs x{ratio:.2f} the single read — it was a second walk of "
+            "the same documents, so the ratio should be ~2 on any SQLite build"
         )
 
 
