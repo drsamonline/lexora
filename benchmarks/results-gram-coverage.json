@@ -1,0 +1,235 @@
+{
+  "probe": "gram_coverage_probe",
+  "question": "should the gram index record the documents it does not hold, or keep deriving them by walking the corpus on every short query?",
+  "measured": "2026-12-20",
+  "coverage": {
+    "sizes": {
+      "2": {
+        "live_documents": 3,
+        "grams_in_table": 202,
+        "covered": {
+          "derived": {
+            "plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "rows": 0,
+            "vm_steps": 60,
+            "drives_from": "documents"
+          },
+          "recorded": {
+            "plan": "SCAN g | SEARCH d USING INTEGER PRIMARY KEY (rowid=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?) | USE TEMP B-TREE FOR ORDER BY",
+            "rows": 0,
+            "vm_steps": 16,
+            "drives_from": "documents"
+          },
+          "agree": true
+        },
+        "one_uncovered": {
+          "derived": {
+            "plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "rows": 1,
+            "vm_steps": 70,
+            "drives_from": "documents"
+          },
+          "recorded": {
+            "plan": "SCAN g | SEARCH d USING INTEGER PRIMARY KEY (rowid=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?) | USE TEMP B-TREE FOR ORDER BY",
+            "rows": 1,
+            "vm_steps": 46,
+            "drives_from": "documents"
+          },
+          "agree": true,
+          "rows": 1
+        },
+        "write_cost": {
+          "clear_vm_steps": 10,
+          "reconcile_vm_steps": 44,
+          "reconcile_plan": "SEARCH d USING INTEGER PRIMARY KEY (rowid=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING COVERING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+          "per_write_vm_steps": 54,
+          "existing_write_vm_steps": 1661,
+          "reconcile_percent_of_existing_write": 3.3
+        },
+        "states": {
+          "covered": {
+            "derived": [],
+            "recorded": [],
+            "agree": true
+          },
+          "one_uncovered": {
+            "derived": [
+              2
+            ],
+            "recorded": [
+              2
+            ],
+            "agree": true
+          },
+          "uncovered_then_deleted": {
+            "derived": [],
+            "recorded": [],
+            "agree": true,
+            "gap_rows": 0
+          },
+          "non_trigram_document": {
+            "derived": [],
+            "recorded": [],
+            "agree": true
+          }
+        }
+      },
+      "16": {
+        "live_documents": 17,
+        "grams_in_table": 1165,
+        "covered": {
+          "derived": {
+            "plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "rows": 0,
+            "vm_steps": 270,
+            "drives_from": "documents"
+          },
+          "recorded": {
+            "plan": "SCAN g | SEARCH d USING INTEGER PRIMARY KEY (rowid=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?) | USE TEMP B-TREE FOR ORDER BY",
+            "rows": 0,
+            "vm_steps": 16,
+            "drives_from": "documents"
+          },
+          "agree": true
+        },
+        "one_uncovered": {
+          "derived": {
+            "plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "rows": 1,
+            "vm_steps": 280,
+            "drives_from": "documents"
+          },
+          "recorded": {
+            "plan": "SCAN g | SEARCH d USING INTEGER PRIMARY KEY (rowid=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?) | USE TEMP B-TREE FOR ORDER BY",
+            "rows": 1,
+            "vm_steps": 46,
+            "drives_from": "documents"
+          },
+          "agree": true,
+          "rows": 1
+        },
+        "write_cost": {
+          "clear_vm_steps": 10,
+          "reconcile_vm_steps": 44,
+          "reconcile_plan": "SEARCH d USING INTEGER PRIMARY KEY (rowid=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING COVERING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+          "per_write_vm_steps": 54,
+          "existing_write_vm_steps": 1661,
+          "reconcile_percent_of_existing_write": 3.3
+        },
+        "states": {
+          "covered": {
+            "derived": [],
+            "recorded": [],
+            "agree": true
+          },
+          "one_uncovered": {
+            "derived": [
+              2
+            ],
+            "recorded": [
+              2
+            ],
+            "agree": true
+          },
+          "uncovered_then_deleted": {
+            "derived": [],
+            "recorded": [],
+            "agree": true,
+            "gap_rows": 0
+          },
+          "non_trigram_document": {
+            "derived": [],
+            "recorded": [],
+            "agree": true
+          }
+        }
+      },
+      "64": {
+        "live_documents": 65,
+        "grams_in_table": 4521,
+        "covered": {
+          "derived": {
+            "plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "rows": 0,
+            "vm_steps": 990,
+            "drives_from": "documents"
+          },
+          "recorded": {
+            "plan": "SCAN g | SEARCH d USING INTEGER PRIMARY KEY (rowid=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?) | USE TEMP B-TREE FOR ORDER BY",
+            "rows": 0,
+            "vm_steps": 16,
+            "drives_from": "documents"
+          },
+          "agree": true
+        },
+        "one_uncovered": {
+          "derived": {
+            "plan": "SEARCH d USING INDEX documents_live (deleted=? AND superseded=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+            "rows": 1,
+            "vm_steps": 1000,
+            "drives_from": "documents"
+          },
+          "recorded": {
+            "plan": "SCAN g | SEARCH d USING INTEGER PRIMARY KEY (rowid=?) | SEARCH b USING INDEX sqlite_autoindex_blobs_1 (sha256=?) | USE TEMP B-TREE FOR ORDER BY",
+            "rows": 1,
+            "vm_steps": 46,
+            "drives_from": "documents"
+          },
+          "agree": true,
+          "rows": 1
+        },
+        "write_cost": {
+          "clear_vm_steps": 10,
+          "reconcile_vm_steps": 44,
+          "reconcile_plan": "SEARCH d USING INTEGER PRIMARY KEY (rowid=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH g USING COVERING INDEX doc_grams_by_doc (doc_id=?) | SEARCH b USING COVERING INDEX sqlite_autoindex_blobs_1 (sha256=?)",
+          "per_write_vm_steps": 54,
+          "existing_write_vm_steps": 1661,
+          "reconcile_percent_of_existing_write": 3.3
+        },
+        "states": {
+          "covered": {
+            "derived": [],
+            "recorded": [],
+            "agree": true
+          },
+          "one_uncovered": {
+            "derived": [
+              2
+            ],
+            "recorded": [
+              2
+            ],
+            "agree": true
+          },
+          "uncovered_then_deleted": {
+            "derived": [],
+            "recorded": [],
+            "agree": true,
+            "gap_rows": 0
+          },
+          "non_trigram_document": {
+            "derived": [],
+            "recorded": [],
+            "agree": true
+          }
+        }
+      }
+    },
+    "corpus_ratio": 21.67,
+    "derived_ratio": 16.5,
+    "recorded_ratio": 1.0,
+    "steps_per_live_document_derived": 15.23,
+    "recorded_vm_steps_at_both_ends": [
+      16,
+      16
+    ],
+    "derived_vm_steps_at_both_ends": [
+      60,
+      990
+    ],
+    "the_derived_walk_is_bounded_by_the_corpus": true,
+    "the_recorded_read_is_not": true,
+    "the_two_arms_agree_in_every_state": true,
+    "note": "vm_steps is SQLite's own work for the statement, counted by a progress handler at granularity 1, the same instrument the lookup half uses. 'covered' is the ordinary catalog (gap empty); 'one_uncovered' drops one document's grams, which is the state the mechanism exists to find. write_cost is what ONE document write pays to keep the exception set true (clear + reconcile, both statements shipped by this probe, not by the catalog)."
+  }
+}
