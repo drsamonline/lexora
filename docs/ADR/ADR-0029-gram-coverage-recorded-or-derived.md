@@ -5,6 +5,13 @@
   accepted under ("decide ADRs yourself", revocable). The decision is taken and the evidence is
   committed here; **the schema change it authorises is the next increment, not this one** — the
   WORKLIST row asked for an ADR and a test *before* any code, and this is both.
+  **LANDED 2026-12-22 — schema v4 is in the code, not only in this file.** `doc_gram_gap`,
+  `GRAM_GAP_RECONCILE_SQL` and the six reconciled write paths ship in `src/lexora/catalog.py`;
+  `_gram_uncovered()` reads the set and `_gram_uncovered_derived()` keeps the walk as the suite's
+  oracle; a v3 catalog migrates on open and re-ingests nothing. `tests/test_gram_gap.py` (7 tests)
+  holds the two arms together after every write path and proves the comparison can go red.
+  `benchmarks/gram_coverage_probe.py` now aliases the shipped statements instead of copying them,
+  so the artifact below still reproduces 60 / 270 / 990 and 16 / 46 / 54 against the code that runs.
 - **Date:** 2026-12-20
 - **Extends:** [ADR-0024](ADR-0024-tokenizer-recording.md) (the short-query path),
   [ADR-0025](ADR-0025-gram-index-layout.md) (the gram table), [ADR-0028](ADR-0028-grams-delete-index.md)
@@ -112,7 +119,14 @@ its index.
 - Schema **v4**: `doc_gram_gap` created and populated by one reconcile per live document during
   `_migrate()`.
 - `_grams_insert`, `_grams_delete`, `_unindex`, `add()`, `delete()` and the backfill each call the
-  reconcile — six call sites, and the test suite's differential oracle covers all of them.
+  reconcile — six call sites, and the test suite's differential oracle covers all of them. As
+  implemented, three of the six *reach* it rather than each running it: `add()` and `delete()` go
+  through `_unindex`, which goes through `_grams_delete`, and `_backfill_grams()` goes through
+  `_grams_insert`. One reconcile per document write is the price quoted above, so a second
+  unconditional call at every site would have made the ADR's own 3.3 % wrong.
+- **The number is taken.** PR #68's posting-list proposal was described as "schema v4" while it was
+  only a branch; that shape is **v5** if it ever lands, because this one is a shape change an owner
+  has to be migrated for and a version that says otherwise is a lie about cost.
 - `_gram_uncovered()`'s contract does not change: same return shape, same "at least N" honesty
   about a truncated answer, so `_short_query()` and `stats()` are untouched.
 - `benchmarks/results-gram-coverage.json` becomes the artifact this ADR is read against; the

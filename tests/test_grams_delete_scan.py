@@ -246,7 +246,15 @@ def test_a_short_query_still_answers_from_the_grams_after_a_delete(
 
 
 def test_the_index_does_not_change_the_schema_version(tmp_path: pathlib.Path) -> None:
-    """An index is not a shape change: a v3 catalog stays v3, so nobody re-ingests."""
+    """ADR-0028's index is not a shape change — and ADR-0029's table IS one.
+
+    The two are different questions and this test now pins both sides of the line: the
+    index added nothing an owner has to act on, so it deliberately did not bump the
+    version; the recorded exception set changed what `add`/`delete` write, so it did.
+    A fresh catalog therefore reports the current version, not the one the index left.
+    """
+    from lexora.catalog import SCHEMA_VERSION
+
     catalog, _ = _catalog_with(tmp_path, 1)
     try:
         version = catalog._conn.execute(
@@ -254,5 +262,8 @@ def test_the_index_does_not_change_the_schema_version(tmp_path: pathlib.Path) ->
         ).fetchone()[0]
     finally:
         catalog.close()
-    assert version == "3", f"the index bumped the schema version to {version}"
+    assert version == str(SCHEMA_VERSION), (
+        f"the catalog reports schema {version}, the module {SCHEMA_VERSION}"
+    )
+    assert version == "4", f"ADR-0029's table is a shape change: expected 4, got {version}"
     assert sqlite3.sqlite_version_info >= (3, 8, 0)

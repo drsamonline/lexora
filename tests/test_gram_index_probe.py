@@ -358,32 +358,43 @@ def test_the_uncovered_walk_is_bounded_by_the_corpus_and_the_count_doubled_it(ar
 
 
 def test_the_short_query_runs_one_statement_and_not_two(tmp_path) -> None:
-    """What ships is one statement. The trace says so, not the docstring.
+    """What ships is one statement, and since schema v4 it is a SEEK of the recorded set.
 
-    `_gram_uncovered` used to execute `GRAMS_UNCOVERED_COUNT_SQL` and then `GRAMS_UNCOVERED_ROWS_SQL`.
-    The count is only ever compared against the limit, so it bought nothing and walked every live
-    document a second time. A source-reading test would pass a copy of the SQL pasted back in; a
-    trace callback sees what SQLite was actually asked to run.
+    `_gram_uncovered` used to execute `GRAMS_UNCOVERED_COUNT_SQL` and then
+    `GRAMS_UNCOVERED_ROWS_SQL`, walking every live document twice. ADR-0029 replaced the walk
+    with a read of `doc_gram_gap`, which is why this test now asserts two things a docstring
+    cannot: the shipped read touches `doc_gram_gap` and NOT `documents`, and the derived arm
+    kept as the oracle still runs exactly one statement. A source-reading test would pass a
+    copy of the SQL pasted back in; a trace callback sees what SQLite was actually asked.
     """
     from lexora.catalog import Catalog
 
     with Catalog(tmp_path / "db", create=True) as catalog:
         catalog.add("a.txt", b"alpha beta gamma delta", tokenizer="trigram")
-        seen: list[str] = []
-        catalog._conn.set_trace_callback(seen.append)
+        shipped: list[str] = []
+        oracle: list[str] = []
         try:
+            catalog._conn.set_trace_callback(shipped.append)
             missing, total = catalog._gram_uncovered()
+            catalog._conn.set_trace_callback(oracle.append)
+            derived_missing, derived_total = catalog._gram_uncovered_derived()
         finally:
             catalog._conn.set_trace_callback(None)
-    statements = [s for s in seen if "doc_grams" in s or "COUNT" in s.upper()]
     assert missing == [] and total == 0, "the catalog is covered, so nothing is uncovered"
-    assert len(statements) == 1, f"the walk ran {len(statements)} statements: {statements}"
-    assert "COUNT" not in statements[0].upper(), (
+    assert (derived_missing, derived_total) == ([], 0), "the two arms disagree on a covered catalog"
+    reads = [s for s in shipped if s.lstrip().upper().startswith("SELECT")]
+    assert len(reads) == 1, f"the recorded read ran {len(reads)} statements: {reads}"
+    assert "doc_gram_gap" in reads[0], (
+        "the shipped read is not reading the recorded set — the corpus walk is back"
+    )
+    assert "COUNT" not in reads[0].upper(), (
         "the retired COUNT(*) is back — it walks the live documents a second time"
     )
-    assert "LIMIT" in statements[0].upper(), (
-        "the walk is unbounded: it must fetch LIMIT + 1 rows so a truncated answer is known"
+    assert "LIMIT" in reads[0].upper(), (
+        "the read is unbounded: it must fetch LIMIT + 1 rows so a truncated answer is known"
     )
+    walks = [s for s in oracle if s.lstrip().upper().startswith("SELECT")]
+    assert len(walks) == 1, f"the derived oracle ran {len(walks)} statements: {walks}"
 
 
 def test_the_extra_row_is_what_reports_truncation(tmp_path, monkeypatch) -> None:
@@ -393,6 +404,11 @@ def test_the_extra_row_is_what_reports_truncation(tmp_path, monkeypatch) -> None
     a total above two (so it says the answer is partial), and `last_search_truncated is True`. Fetch
     LIMIT rows instead of LIMIT + 1 and the total equals the row count, the flag never fires, and a
     partial answer looks complete — the exact failure `last_search_truncated` exists to prevent.
+
+    Since schema v4 "uncovered" means "recorded in `doc_gram_gap`", so the state is built the way a
+    write path builds it — drop the grams, then reconcile — rather than by dropping grams alone. The
+    bare drop is asserted first, because it is the silent wrong answer the design prices: the
+    recorded set still says covered while the truth has three documents uncovered.
     """
     from lexora import catalog as cat_mod
     from lexora.catalog import Catalog
@@ -403,6 +419,14 @@ def test_the_extra_row_is_what_reports_truncation(tmp_path, monkeypatch) -> None
                            ("c.txt", "公园散步")):
             catalog.add(name, body.encode(), tokenizer="trigram")
         catalog._conn.execute("DELETE FROM doc_grams")
+        stale_missing, stale_total = catalog._gram_uncovered()
+        assert (stale_missing, stale_total) == ([], 0), (
+            "the recorded set answered for grams it no longer holds — it is not a walk"
+        )
+        derived_missing, derived_total = catalog._gram_uncovered_derived()
+        assert derived_total == 3, "the oracle did not see the three uncovered documents"
+        for row in catalog._conn.execute("SELECT doc_id FROM documents").fetchall():
+            catalog._reconcile_gram_gap(row["doc_id"])
         missing, total = catalog._gram_uncovered()
         assert len(missing) == 2, f"the limit did not bound the rows: {len(missing)}"
         assert total == 3, f"the total should be the row count beyond the limit, got {total}"

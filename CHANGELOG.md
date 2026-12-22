@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+**Changed: a short query stopped paying for the corpus. The gram index now RECORDS the documents it
+does not hold (schema v4, ADR-0029).** `_gram_uncovered()` used to answer "which live trigram
+documents hold no gram" with a set difference between `documents` and `doc_grams(doc_id)` — a
+question no index answers, so every 1–2 character query walked every live document: measured 60 /
+270 / **990** VM steps at 3 / 17 / 65 live documents, **15.23 steps per live document**, growing
+with the one quantity that only grows. It now seeks `doc_gram_gap`, an exception set that is *empty*
+in an ordinary catalog: **16 steps at every size**, and 46 when one document is genuinely uncovered
+(against 70 / 280 / 1,000 for the walk). The price is paid on the write instead — **54 steps per
+document write**, against the **1,661** a write already spends, i.e. **3.3 %**. The set is
+reconciled *from the truth* on every path that writes grams or flags (`_grams_insert`,
+`_grams_delete` via `_unindex`/`add()`/`delete()`, and the backfill), never toggled: a toggle needs
+every path to know which direction it is moving in, a reconcile only needs to be called. The derived
+walk stays as `_gram_uncovered_derived()`, the suite's oracle, because the failure is asymmetric — a
+row wrongly present costs a scan, a row wrongly **absent** makes a search miss a document and say
+nothing. **Schema v4 migrates in place:** `_migrate()` creates the table and reconciles one row per
+live document on open, and a v3 catalog keeps every document and every blob (no re-ingest, ADR-0024's
+rule). Seven tests in `tests/test_gram_gap.py` compare the two arms after every write path, prove the
+comparison can go red by removing the reconcile call, and assert the read is a seek of the set rather
+than a scan of `documents`; the probe now aliases the shipped SQL instead of copying it, and still
+reproduces 60 / 270 / 990 and 16 / 46 / 54. Suite **893 → 900 passed** in this sandbox with the
+same 34 environment failures on both sides (the 7 `test_doctor_cli`/`test_offline`/GUI ones CI quotes
+are the same class); ruff **81 → 81** findings, none new.
+
 **Fixed: the walk that proves the gram index is complete ran twice on every short query, and it had
 never been measured.** `_gram_uncovered()` asks which live trigram documents hold no gram — the set
 difference between `documents` and `doc_grams(doc_id)` — and it did it with `SELECT COUNT(*)` for a

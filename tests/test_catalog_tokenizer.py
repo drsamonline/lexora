@@ -184,6 +184,19 @@ def test_the_scan_only_covers_documents_the_trigram_index_holds(
     assert store.last_search_truncated is False
 
 
+def _drop_grams_and_reconcile(store: Catalog) -> None:
+    """Make every live trigram document uncovered, the way a write path leaves the catalog.
+
+    Since schema v4 (ADR-0029) "uncovered" is RECORDED in `doc_gram_gap`, so dropping the
+    grams is only half the state: a bare `DELETE FROM doc_grams` is the silent miss the ADR
+    prices, not a catalog the backfill has not reached. The reconcile is the call the design
+    obliges, so the tests below build the state the product can actually be in.
+    """
+    store._conn.execute("DELETE FROM doc_grams")
+    for row in store._conn.execute("SELECT doc_id FROM documents").fetchall():
+        store._reconcile_gram_gap(row["doc_id"])
+
+
 def test_a_bounded_scan_says_it_was_bounded(store: Catalog, monkeypatch) -> None:
     """A partial answer must not look like a complete one.
 
@@ -200,7 +213,7 @@ def test_a_bounded_scan_says_it_was_bounded(store: Catalog, monkeypatch) -> None
     store.add("a.txt", "今天天气很好".encode(), tokenizer="trigram")
     store.add("b.txt", "我们一起去".encode(), tokenizer="trigram")
     store.add("c.txt", "公园散步".encode(), tokenizer="trigram")
-    store._conn.execute("DELETE FROM doc_grams")
+    _drop_grams_and_reconcile(store)
     assert store.search(HAN_SHORT) == []
     assert store.last_search_truncated is True
     # …and the flag is per search, not sticky.
@@ -382,7 +395,7 @@ def test_a_scan_under_the_bound_is_not_reported_as_partial(
     """
     monkeypatch.setattr(cat_mod, "SHORT_QUERY_SCAN_LIMIT", 10)
     store.add("han.txt", HAN.encode(), tokenizer="trigram")
-    store._conn.execute("DELETE FROM doc_grams")
+    _drop_grams_and_reconcile(store)
     assert [h.path for h in store.search(HAN_SHORT)] == ["han.txt"]
     assert store.last_search_truncated is False
 
@@ -482,8 +495,12 @@ def test_a_v1_catalog_is_migrated_in_place(tmp_path: Path) -> None:
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
         assert "documents_fts_trigram" in tables
         assert "doc_grams" in tables
+        # Schema v4 (ADR-0029) adds the recorded exception set, and the migration builds it
+        # in the same pass — a v1 catalog that reached v3 but not v4 would answer every
+        # short query from a set nobody maintains.
+        assert "doc_gram_gap" in tables
         assert cat._conn.execute(
-            "SELECT value FROM meta WHERE key = 'schema_version'").fetchone()["value"] == "3"
+            "SELECT value FROM meta WHERE key = 'schema_version'").fetchone()["value"] == "4"
 
 
 def test_a_document_written_after_migration_defaults_to_unicode61(tmp_path: Path) -> None:

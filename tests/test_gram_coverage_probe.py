@@ -83,15 +83,21 @@ def test_the_disagreement_this_guards_against_is_reachable(tmp_path) -> None:
     A write path that drops a document's grams and forgets to reconcile leaves the recorded
     set empty while the truth has one uncovered document. If this test ever stops failing to
     notice that, the differential test above is decoration.
+
+    Since schema v4 the miss has to be built at the statement, not at `_grams_delete` — that
+    method reconciles now, which is the whole point of the change. So the drop goes through
+    `GRAMS_DELETE_SQL` itself: the SQL a forgetting path would run, without the call that
+    keeps the set true.
     """
+    from lexora.catalog import GRAMS_DELETE_SQL
+
     catalog = _small_catalog(tmp_path)
     try:
         conn = catalog._conn
         victim = conn.execute(
             "SELECT doc_id FROM documents WHERE path = 'one.txt'"
         ).fetchone()[0]
-        catalog._grams_delete(victim)          # the write path
-        # ...and no reconcile(conn, victim): the missed call.
+        conn.execute(GRAMS_DELETE_SQL, (victim,))  # the write, minus the reconcile
         limit = 3
         derived = probe._derived_ids(conn, limit)
         recorded = probe._recorded_ids(conn, limit)
@@ -99,7 +105,7 @@ def test_the_disagreement_this_guards_against_is_reachable(tmp_path) -> None:
         assert recorded == [], "the unreconciled set does not know yet"
         assert derived != recorded, "the oracle would have stayed green on a silent miss"
 
-        probe.reconcile(conn, victim)          # the call the design obliges
+        catalog._reconcile_gram_gap(victim)        # the call the design obliges
         assert probe._recorded_ids(conn, limit) == derived
     finally:
         catalog.close()

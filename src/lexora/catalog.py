@@ -57,7 +57,11 @@ from lexora.container import (
     unpack as lxz_unpack,
 )
 
-SCHEMA_VERSION = 3
+#: v4 (ADR-0029) adds `doc_gram_gap`, the recorded exception set. It is a version bump
+#: where ADR-0028's index deliberately was not: the write paths changed behaviour, not
+#: only the shape, so a catalog that says "v3" is a catalog whose `add`/`delete` never
+#: reconciled a gap row — and the recorded read would answer from an empty set.
+SCHEMA_VERSION = 4
 
 # Contentless (`content=''`): FTS5 stores the inverted index only, never a second
 # uncompressed copy of the text. Measured on 18.2 MiB of Gutenberg prose this costs
@@ -169,8 +173,51 @@ LIVE_TRIGRAM_WHERE = (
     " WHERE d.deleted = 0 AND d.superseded = 0 AND d.tokenizer = 'trigram'"
 )
 
+#: Schema v4 (ADR-0029): the live trigram documents the gram index does NOT hold, recorded
+#: instead of re-derived. `_gram_uncovered()` used to answer this by walking every live
+#: document on EVERY short query — a set difference no index can answer, measured at 15.23
+#: SQLite VM steps per live document (990 steps at 65 documents) against 16 steps flat for a
+#: seek of this table. The table is expected to be EMPTY in an ordinary catalog, which is why
+#: the read stops being a function of the corpus while the corpus is the only thing that grows.
+GRAM_GAP_SCHEMA = "CREATE TABLE IF NOT EXISTS doc_gram_gap (doc_id INTEGER PRIMARY KEY)"
+
+#: The half the insert cannot do: a document that is no longer in the set's meaning has to
+#: LEAVE it, and a document that is gone must not leave a row behind. Run first, always.
+GRAM_GAP_CLEAR_SQL = "DELETE FROM doc_gram_gap WHERE doc_id = ?"
+
+#: The one statement a document write runs, in place of toggling a flag: it reconciles the
+#: document's gap row FROM THE TRUTH — in the set exactly when the document is live, trigram-
+#: tokenised and holds no gram. Reconciling rather than toggling is ADR-0029's first rule: a
+#: toggle needs every write path to know which direction it is moving in, a reconcile only
+#: needs to be called. The failure that remains is therefore a MISSED call site, not a wrong
+#: rule — which is why the derived walk stays as the suite's oracle and the differential test
+#: is written to go red on a missed call rather than to assert the happy path.
+GRAM_GAP_RECONCILE_SQL = (
+    "INSERT OR IGNORE INTO doc_gram_gap(doc_id) SELECT d.doc_id"
+    " FROM documents d JOIN blobs b ON b.sha256 = d.blob_sha256"
+    " WHERE d.deleted = 0 AND d.superseded = 0 AND d.tokenizer = 'trigram'"
+    " AND d.doc_id = ?"
+    " AND NOT EXISTS (SELECT 1 FROM doc_grams g WHERE g.doc_id = d.doc_id)"
+)
+
+#: The recorded read that replaced the walk. `CROSS JOIN` pins the loop order to the gap table
+#: (the same planner hint `GRAMS_LOOKUP_SQL` uses): the gap is expected to be empty, so the seek
+#: must not be turned into a scan of `documents` by a planner that prefers the bigger table
+#: first. Same columns, same order, same `LIMIT` contract as the statement it replaced, so
+#: `_short_query()` and `stats()` are untouched (ADR-0029).
+GRAM_GAP_READ_SQL = (
+    "SELECT d.doc_id, d.path, d.title, d.blob_sha256, b.archive_rel"
+    " FROM doc_gram_gap g CROSS JOIN documents d"
+    " JOIN blobs b ON b.sha256 = d.blob_sha256"
+    " WHERE d.doc_id = g.doc_id AND d.deleted = 0 AND d.superseded = 0"
+    " AND d.tokenizer = 'trigram'"
+    " ORDER BY d.doc_id LIMIT ?"
+)
+
 #: The question a short query has to answer before it may trust the gram index alone: which
-#: live trigram documents hold **no** gram at all? It is a set difference between `documents`
+#: live trigram documents hold **no** gram at all? Since schema v4 the SHIPPED answer is
+#: `GRAM_GAP_READ_SQL`; the statements below are the DERIVED arm, kept as the suite's oracle
+#: (ADR-0029's second rule) and no longer run on a query path. It is a set difference between `documents`
 #: and `doc_grams(doc_id)`, so it cannot be answered from an index — `doc_grams_by_doc` says
 #: "does THIS document have grams", once per document, and the walk is the corpus either way.
 #: That is measured, not assumed: `measure_uncovered_walk()` in the gram-index probe carries
@@ -320,6 +367,7 @@ class Catalog:
             )
             self._conn.execute(GRAM_SCHEMA)
             self._conn.execute(GRAM_DOC_INDEX_SCHEMA)
+            self._conn.execute(GRAM_GAP_SCHEMA)
             self._migrate()
             self._conn.execute(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)",
@@ -377,6 +425,16 @@ class Catalog:
             # schema version bump — the shape of the rows did not change, and a version
             # that says "v4" for an index nobody has to act on would be a lie about cost.
             self._conn.execute(GRAM_DOC_INDEX_SCHEMA)
+            # ADR-0029 / schema v4: the recorded exception set. Creating the table on a v3
+            # catalog is not enough — an empty table says "every live document holds grams",
+            # which is a SILENT wrong answer for the one document that does not. So the same
+            # pass that builds it reconciles one row per live document from the truth, and
+            # no document is re-ingested: `_backfill_grams()` above has already given the
+            # older ones their grams, and the reconcile records whatever is still missing
+            # (a blob that failed verification, for instance).
+            if "doc_gram_gap" not in tables:
+                self._conn.execute(GRAM_GAP_SCHEMA)
+                self._reconcile_gram_gap_all()
             # The version is part of the migration, not a cosmetic stamp: a catalog
             # that has the v2 shape and says v1 is a catalog nobody can reason about.
             self._conn.execute(
@@ -450,16 +508,49 @@ class Catalog:
         about.
         """
         if tokenizer != "trigram":
+            self._reconcile_gram_gap(doc_id)
             return
         grams = self._grams(path) | self._grams(title or "") | self._grams(body)
         self._conn.executemany(
             "INSERT OR IGNORE INTO doc_grams(gram, doc_id) VALUES (?, ?)",
             ((gram, doc_id) for gram in grams),
         )
+        # ADR-0029 call site 1 of 6: a document that just gained grams leaves the exception
+        # set. Called from `add()` and from `_backfill_grams()` too, so both are covered here
+        # rather than twice — one reconcile per document write is the price the ADR states.
+        self._reconcile_gram_gap(doc_id)
+
+    def _reconcile_gram_gap(self, doc_id: int) -> None:
+        """Make this document's gap row say what the truth says (ADR-0029).
+
+        Clear, then re-derive — never toggle. Idempotent by construction, so a path that
+        calls it twice is slow and still right, and a path that forgets to call it is the
+        only failure mode the design has. `tests/test_gram_gap.py` compares this against
+        the derived walk after every mutation precisely because that failure is silent.
+        """
+        self._conn.execute(GRAM_GAP_CLEAR_SQL, (doc_id,))
+        self._conn.execute(GRAM_GAP_RECONCILE_SQL, (doc_id,))
+
+    def _reconcile_gram_gap_all(self) -> None:
+        """Reconcile every live document — the schema-v4 migration pass, and only that.
+
+        Called from `_migrate()` when the table is created, never on a query path: the
+        whole point of recording the set is that no read pays for the corpus.
+        """
+        rows = list(self._conn.execute(
+            "SELECT doc_id FROM documents WHERE deleted = 0 AND superseded = 0"
+        ))
+        for row in rows:
+            self._reconcile_gram_gap(row["doc_id"])
 
     def _grams_delete(self, doc_id: int) -> None:
         """Drop one document's grams. Bounded by that document's own rows — see ADR-0028."""
         self._conn.execute(GRAMS_DELETE_SQL, (doc_id,))
+        # ADR-0029 call site 2 of 6, and the one `_unindex`, `add()` and `delete()` reach:
+        # the document may now hold no gram at all, and whether it belongs in the exception
+        # set depends on the flags the caller has ALREADY written (both callers set
+        # `superseded`/`deleted` before calling `_unindex`, so the truth is settled here).
+        self._reconcile_gram_gap(doc_id)
 
     def _gram_rowids(self, folded: str) -> set[int]:
         """Documents holding `folded` as a gram. Exact for a needle of length 1 or 2.
@@ -492,17 +583,28 @@ class Catalog:
     def _gram_uncovered(self) -> tuple[list, int]:
         """Live trigram documents with no grams yet, and how many there are at least.
 
-        This is the honest definition of "what the index cannot answer": a document
-        with no rows in `doc_grams`. Every document has a path, so a gram-indexed
-        document always has at least one row — an empty set means "not indexed",
-        never "indexed and empty".
+        Since schema v4 this is a SEEK of `doc_gram_gap`, not a walk of the corpus
+        (ADR-0029): the read used to cost 15.23 SQLite VM steps per live document on every
+        short query — 990 steps at 65 documents — and now costs 16 at any size, because the
+        set it reads is empty in an ordinary catalog. `_gram_uncovered_derived()` is the
+        same question answered from `documents` and `doc_grams`, kept as the suite's oracle.
 
-        One statement, `GRAMS_UNCOVERED_ROWS_SQL`, fetching `SHORT_QUERY_SCAN_LIMIT + 1`
-        rows: the extra row is what proves the limit bit, so the retired `COUNT(*)` — which
-        walked the same live documents a second time for a number nothing used as a number —
-        is not run at all. The total returned is therefore exact up to the limit and
-        "more than the limit" beyond it, which is all the caller ever asks. ADR-0028
-        quotes what the walk costs either way.
+        The contract is unchanged, which is why `_short_query()` and `stats()` are untouched:
+        one statement, `SHORT_QUERY_SCAN_LIMIT + 1` rows, so the extra row is what proves the
+        limit bit and the total is exact up to the limit and "more than the limit" beyond it.
+        """
+        rows = self._conn.execute(
+            GRAM_GAP_READ_SQL, (SHORT_QUERY_SCAN_LIMIT + 1,)
+        ).fetchall()
+        return list(rows[:SHORT_QUERY_SCAN_LIMIT]), len(rows)
+
+    def _gram_uncovered_derived(self) -> tuple[list, int]:
+        """The derived arm of ADR-0029 — the oracle, not the query path.
+
+        Same return shape and same honesty about a truncated answer as `_gram_uncovered()`.
+        The suite asserts the two agree after every mutation it makes, and builds the
+        disagreement on purpose to prove the comparison can fail: a gap row wrongly ABSENT
+        is a short query that misses a document and says nothing.
         """
         rows = self._conn.execute(
             GRAMS_UNCOVERED_ROWS_SQL, (SHORT_QUERY_SCAN_LIMIT + 1,)
@@ -532,12 +634,20 @@ class Catalog:
                     continue
                 self._grams_insert(row["doc_id"], row["path"], row["title"], body,
                                    "trigram")
+            # ADR-0029 call site 3 of 6, and the one that matters most for a migration: a
+            # document whose blob failed verification got no grams above and never reached
+            # `_grams_insert` — it is exactly the document the exception set exists to name,
+            # so it is reconciled here rather than left to look covered.
+            for row in rows:
+                self._reconcile_gram_gap(row["doc_id"])
 
     def _unindex(self, doc_id: int, path: str, title: str | None, sha: str, rel: str,
                  tokenizer: str = DEFAULT_TOKENIZER) -> None:
         # The grams need no blob and cannot fail, so they go first: a document that is
         # no longer live must leave the short-query index even when its payload has
-        # already gone missing.
+        # already gone missing. `_grams_delete` reconciles the gap row (ADR-0029), which is
+        # why this path — and `add()` and `delete()`, its only two callers — needs no
+        # separate call: the flags those callers set are written BEFORE they get here.
         self._grams_delete(doc_id)
         try:
             body = self._read_verified_blob(sha, rel).decode("utf-8", "replace")

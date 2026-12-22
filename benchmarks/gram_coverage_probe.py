@@ -43,39 +43,20 @@ from gram_index_probe import (  # noqa: E402  (path insertion must come first)
     _measure_sql,
 )
 
+from lexora import catalog as catalog_mod  # noqa: E402  (the statements that ship)
+
 #: The candidate's storage: one row per live trigram document the gram index does not hold.
 #: Keyed by `doc_id` alone because every read is "give me the documents in here", and the
 #: set is expected to be empty — the ordinary catalog has no uncovered document at all.
-GAP_SCHEMA = "CREATE TABLE IF NOT EXISTS doc_gram_gap (doc_id INTEGER PRIMARY KEY)"
-
-#: The one statement a document write runs, in place of toggling a flag. It reconciles the
-#: document's gap row FROM THE TRUTH: in the set exactly when the document is live and
-#: trigram-tokenised and holds no gram. A document that is deleted, superseded, retokenised
-#: or indexed therefore leaves the set through the same statement that put it there.
-GAP_RECONCILE_SQL = (
-    "INSERT OR IGNORE INTO doc_gram_gap(doc_id) SELECT d.doc_id"
-    " FROM documents d JOIN blobs b ON b.sha256 = d.blob_sha256"
-    " WHERE d.deleted = 0 AND d.superseded = 0 AND d.tokenizer = 'trigram'"
-    " AND d.doc_id = ?"
-    " AND NOT EXISTS (SELECT 1 FROM doc_grams g WHERE g.doc_id = d.doc_id)"
-)
-
-#: And the half the insert cannot do: a document that is NO LONGER in the set's meaning has
-#: to leave it. Two statements, in this order, is the whole maintenance contract — the
-#: clear is unconditional so a document that is gone cannot leave a row behind.
-GAP_CLEAR_SQL = "DELETE FROM doc_gram_gap WHERE doc_id = ?"
-
-#: The recorded read. `CROSS JOIN` pins the loop order to the gap table (a planner hint, the
-#: same device `GRAMS_LOOKUP_SQL` uses): the gap is expected to be empty, so the seek must
-#: not be turned into a scan of `documents` by a planner that prefers the bigger table first.
-GAP_READ_SQL = (
-    "SELECT d.doc_id, d.path, d.title, d.blob_sha256, b.archive_rel"
-    " FROM doc_gram_gap g CROSS JOIN documents d"
-    " JOIN blobs b ON b.sha256 = d.blob_sha256"
-    " WHERE d.doc_id = g.doc_id AND d.deleted = 0 AND d.superseded = 0"
-    " AND d.tokenizer = 'trigram'"
-    " ORDER BY d.doc_id LIMIT ?"
-)
+#:
+#: These four names are ALIASES, not copies (2026-12-22, schema v4). The probe measures the
+#: statements that ship, so a copy here would let the artifact cost one statement while the
+#: product runs another — the drift ADR-0028 avoided by naming `GRAMS_DELETE_SQL` instead of
+#: inlining it. The public names stay `GAP_*` because the tests and the artifact use them.
+GAP_SCHEMA = catalog_mod.GRAM_GAP_SCHEMA
+GAP_RECONCILE_SQL = catalog_mod.GRAM_GAP_RECONCILE_SQL
+GAP_CLEAR_SQL = catalog_mod.GRAM_GAP_CLEAR_SQL
+GAP_READ_SQL = catalog_mod.GRAM_GAP_READ_SQL
 
 
 def reconcile(conn: sqlite3.Connection, doc_id: int) -> None:
