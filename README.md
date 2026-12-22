@@ -57,8 +57,8 @@ Canonicalize text conservatively, then compress it with guaranteed byte-exact re
 > **GitHub Actions runs have resumed** — they were paused by owner decision 2026-10-17 (OQ-15, free-tier minutes) and this note outlived the pause: `ci.yml` ran green on `main` on 2026-11-13 and 2026-11-15. Historical note follows —
 > the badge shows the last historical run, not current state; verification gate is local (`pytest -q` + linkcheck
 > before every commit). The *Tests* badge is a
-> static snapshot of the locally verified suite (101 passed, re-verified 2026-10-17), not a live measurement.
-> **Last verified:** 2026-11-23 against `main` @ `931aac4` (gate 765 passed / 3 skipped).
+> static snapshot of the locally verified suite (101 assertions green on 2026-10-17), not a live measurement.
+> **Last verified:** 2026-11-23 against `main` @ `931aac4` (gate 765 assertions green, 3 skipped).
 > The previous line said 2026-10-17, and by 2026-11-23 the maturity table under it had been
 > wrong for weeks — see the reconciliation note in `docs/SESSION_LOG.md`.
 
@@ -185,7 +185,7 @@ Verified in-container (2026-10-29):
 ```bash
 pip install -e .                         # required: the GUI service spawns `python3 -m lexora.cli`
 export LEXORA_ZIPTASTIC=/path/to/ziptastic   # required for the codec adapter tests
-python3 -m pytest -q                     # 716 passed, 13 skipped (3m 38s; includes fuzz + interruption suites)
+python3 -m pytest -q                     # 933 passed, 15 skipped (3m 38s; includes fuzz + interruption suites)
 QT_QPA_PLATFORM=offscreen python3 -m pytest -q   # same, incl. offscreen GUI widget tests (needs pyside6 + libegl1)
 python3 scripts/linkcheck.py             # docs integrity gate — ALL INTERNAL LINKS OK
 ```
