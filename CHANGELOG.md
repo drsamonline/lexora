@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+**Changed: `stats()` stopped walking the corpus — the reporting surface reads the recorded set too
+(ADR-0029's last read path).** ADR-0029 replaced the uncovered probe on the *query* path and left
+`stats()` alone, so `gram_index.uncovered` was still answered by its own derived `COUNT(*)` over
+`documents` — the same set difference, on the one surface an owner actually looks at. It now runs
+`GRAM_GAP_COUNT_SQL`, a `CROSS JOIN` seek of `doc_gram_gap` with the same predicate and the same
+`blobs` join as the row read, so the two cannot disagree about which documents count. **Measured, on
+the 65-document shape ADR-0029 quotes:** the derived count costs **89 / 269 / 989** VM steps at
+5 / 17 / 65 live documents (~15.2 per document, growing), the recorded count costs **14 at every
+size** — and the whole `stats()` call goes from **9,088** steps at 65 documents to 793 + 14, i.e. the
+uncovered total falls from ~11 % of the report to ~0.2 %. `_gram_uncovered_count_derived()` keeps the
+retired statement as the suite's oracle. Four tests in `tests/test_gram_gap.py` hold it: the
+differential assertion now compares `stats()` against the walk after **every** write path, a
+mutation removes the reconcile call and shows `stats()` going stale with the set, the planner is
+asserted to drive from `doc_gram_gap` (`SCAN g` → `SEARCH d USING INTEGER PRIMARY KEY`), and a stale
+row for a prose document is shown not to be counted. Three mutations each red on their own test.
+Suite **934 → 938 passed**, 16 skipped, ruff **85 → 85** findings, none new.
+
 **Changed: a short query stopped paying for the corpus. The gram index now RECORDS the documents it
 does not hold (schema v4, ADR-0029).** `_gram_uncovered()` used to answer "which live trigram
 documents hold no gram" with a set difference between `documents` and `doc_grams(doc_id)` — a

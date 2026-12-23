@@ -214,6 +214,19 @@ GRAM_GAP_READ_SQL = (
     " ORDER BY d.doc_id LIMIT ?"
 )
 
+#: The COUNT half of the same recorded set. `stats()` was the last read path still paying for
+#: the corpus after ADR-0029: it answered `gram_index.uncovered` with its own derived `COUNT(*)`
+#: over `documents`, i.e. the very set difference the query path had stopped running. It is the
+#: same rows as `GRAM_GAP_READ_SQL` — same predicate, same `blobs` join, so the two reads cannot
+#: disagree about which documents count — with no `LIMIT`, because `stats()` reports a total
+#: rather than a truncated answer.
+GRAM_GAP_COUNT_SQL = (
+    "SELECT COUNT(*) FROM doc_gram_gap g CROSS JOIN documents d"
+    " JOIN blobs b ON b.sha256 = d.blob_sha256"
+    " WHERE d.doc_id = g.doc_id AND d.deleted = 0 AND d.superseded = 0"
+    " AND d.tokenizer = 'trigram'"
+)
+
 #: The question a short query has to answer before it may trust the gram index alone: which
 #: live trigram documents hold **no** gram at all? Since schema v4 the SHIPPED answer is
 #: `GRAM_GAP_READ_SQL`; the statements below are the DERIVED arm, kept as the suite's oracle
@@ -597,6 +610,26 @@ class Catalog:
             GRAM_GAP_READ_SQL, (SHORT_QUERY_SCAN_LIMIT + 1,)
         ).fetchall()
         return list(rows[:SHORT_QUERY_SCAN_LIMIT]), len(rows)
+
+    def _gram_uncovered_count(self) -> int:
+        """How many live trigram documents hold no gram — the RECORDED total, not a walk.
+
+        `stats()` was the one read path ADR-0029 left alone: it kept its own derived
+        `COUNT(*)` over `documents`, so the corpus walk survived in the reporting surface
+        after it had been priced out of the query surface. It now seeks `doc_gram_gap`, the
+        set that is empty in an ordinary catalog — flat in the corpus, like the query path.
+        `_gram_uncovered_count_derived()` is the same number answered from the truth.
+        """
+        return self._conn.execute(GRAM_GAP_COUNT_SQL).fetchone()[0]
+
+    def _gram_uncovered_count_derived(self) -> int:
+        """The derived arm of the same count — the oracle, not a read path.
+
+        `GRAMS_UNCOVERED_COUNT_SQL` is the statement `stats()` used to inline. It is kept
+        here so the suite can assert the recorded total equals it in every state a catalog
+        can be in, and can prove the comparison goes red on a missed reconcile.
+        """
+        return self._conn.execute(GRAMS_UNCOVERED_COUNT_SQL).fetchone()[0]
 
     def _gram_uncovered_derived(self) -> tuple[list, int]:
         """The derived arm of ADR-0029 — the oracle, not the query path.
@@ -1224,10 +1257,7 @@ class Catalog:
         gram_docs = self._conn.execute(
             "SELECT COUNT(DISTINCT doc_id) AS n FROM doc_grams"
         ).fetchone()["n"]
-        gram_uncovered = self._conn.execute(
-            "SELECT COUNT(*)" + self._LIVE_TRIGRAM_WHERE
-            + " AND NOT EXISTS (SELECT 1 FROM doc_grams g WHERE g.doc_id = d.doc_id)"
-        ).fetchone()[0]
+        gram_uncovered = self._gram_uncovered_count()
         index_bytes = self.index_path.stat().st_size if self.index_path.exists() else 0
         canonical = live["canonical"] or 0
         stored = live["stored"] or 0

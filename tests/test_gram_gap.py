@@ -48,6 +48,14 @@ def _assert_agree(catalog: Catalog, state: str) -> None:
         f"the recorded total {recorded_total} disagrees with the truth {derived_total}"
         f" after {state}"
     )
+    # …and the reporting surface reads the same recorded set: `stats()` used to answer this
+    # total with its own derived `COUNT(*)`, so a missed reconcile would have shown there
+    # first, in the one number an owner looks at.
+    reported = catalog.stats()["gram_index"]["uncovered"]
+    assert reported == catalog._gram_uncovered_count_derived(), (
+        f"stats() reports {reported} uncovered after {state}, the walk says"
+        f" {catalog._gram_uncovered_count_derived()}"
+    )
 
 
 def _catalog(tmp_path: pathlib.Path) -> Catalog:
@@ -239,3 +247,136 @@ def test_the_schema_version_says_v4() -> None:
     """The version is a promise: a catalog stamped v3 never reconciled a gap row."""
     assert SCHEMA_VERSION == 4
     assert sqlite3.sqlite_version_info >= (3, 8, 0)
+
+
+def test_the_stats_total_is_a_seek_of_the_recorded_set(tmp_path: pathlib.Path) -> None:
+    """`stats()` was the last read path still walking the corpus (ADR-0029 left it alone).
+
+    It answered `gram_index.uncovered` with its own derived `COUNT(*)` over `documents`. The
+    planner is the judge here for the same reason as the row read: a statement that still says
+    `doc_gram_gap` can be planned from `documents` and cost the corpus all the same.
+    """
+    from lexora.catalog import GRAM_GAP_COUNT_SQL
+
+    with _catalog(tmp_path) as catalog:
+        plan = [
+            row["detail"]
+            for row in catalog._conn.execute("EXPLAIN QUERY PLAN " + GRAM_GAP_COUNT_SQL)
+        ]
+    joined = " | ".join(plan)
+    assert plan[0].startswith("SCAN g"), (
+        f"the count does not drive from the recorded set (alias `g`): {joined}"
+    )
+    assert "SEARCH d USING INTEGER PRIMARY KEY" in joined, (
+        f"the count does not seek `documents` by the row it found: {joined}"
+    )
+    assert not any(d.startswith("SCAN d") or d.startswith("SCAN documents") for d in plan), (
+        f"the count scans the documents table: {joined}"
+    )
+
+
+def test_the_stats_total_goes_stale_on_a_missed_reconcile(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Prove the stats() comparison in `_assert_agree` can fail — a report that cannot is decoration.
+
+    Same mutation as the row test: a write path drops grams and does not reconcile. The
+    recorded total then under-reports, and `stats()` — which used to be immune because it
+    walked the truth itself — under-reports with it. That is the price of reading the set.
+    """
+    with _catalog(tmp_path) as catalog:
+        victim = catalog._conn.execute(
+            "SELECT doc_id FROM documents WHERE path = 'a.txt'"
+        ).fetchone()["doc_id"]
+
+        real_reconcile = catalog._reconcile_gram_gap
+        monkeypatch.setattr(catalog, "_reconcile_gram_gap", lambda doc_id: None)
+        catalog._grams_delete(victim)
+        monkeypatch.setattr(catalog, "_reconcile_gram_gap", real_reconcile)
+
+        assert catalog._gram_uncovered_count_derived() == 1, "the walk is the truth here"
+        assert catalog.stats()["gram_index"]["uncovered"] == 0, (
+            "the recorded read does not know yet, and stats() reads it"
+        )
+        assert catalog.stats()["gram_index"]["uncovered"] != (
+            catalog._gram_uncovered_count_derived()
+        ), "the stats comparison would have stayed green on a silent miss"
+
+
+def test_the_stats_total_is_flat_in_the_corpus_and_the_walk_is_not(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The measurement the row asked for, on the 65-document shape ADR-0029 quotes.
+
+    Both arms answer the same number. The derived one costs the corpus (15.23 VM steps per
+    live document at 65 documents); the recorded one seeks an empty set, so its cost is the
+    same at 5 documents as at 65. Measured with a progress handler at granularity 1, so
+    `vm_steps` is SQLite's own work for the statement.
+    """
+    from lexora.catalog import GRAM_GAP_COUNT_SQL, GRAMS_UNCOVERED_COUNT_SQL
+
+    def steps(catalog: Catalog, statement: str) -> int:
+        ticks = [0]
+
+        def tick() -> int:
+            ticks[0] += 1
+            return 0
+
+        catalog._conn.set_progress_handler(tick, 1)
+        try:
+            catalog._conn.execute(statement).fetchone()
+        finally:
+            catalog._conn.set_progress_handler(None, 0)
+        return ticks[0]
+
+    with Catalog(tmp_path / "db", create=True) as catalog:
+        at: dict[int, tuple[int, int, int]] = {}
+        for n in range(1, 66):
+            catalog.add(f"doc{n:03d}.txt", f"第{n}份文档 内容".encode(), tokenizer="trigram")
+            if n in (5, 65):
+                recorded = steps(catalog, GRAM_GAP_COUNT_SQL)
+                derived = steps(catalog, GRAMS_UNCOVERED_COUNT_SQL)
+                assert catalog.stats()["gram_index"]["uncovered"] == 0
+                assert catalog._gram_uncovered_count_derived() == 0
+                at[n] = (recorded, derived, n)
+
+    recorded_5, derived_5, _ = at[5]
+    recorded_65, derived_65, _ = at[65]
+    assert recorded_65 == recorded_5, (
+        f"the recorded count grew with the corpus: {recorded_5} steps at 5 documents,"
+        f" {recorded_65} at 65 — it is meant to be a seek of an empty set"
+    )
+    assert derived_65 > derived_5 * 5, (
+        f"the derived count did not grow the way the walk does: {derived_5} steps at 5"
+        f" documents, {derived_65} at 65 — the comparison proves nothing"
+    )
+    assert recorded_65 < derived_65, (
+        f"reading the set ({recorded_65}) costs what walking the corpus costs ({derived_65})"
+    )
+
+
+def test_the_count_only_counts_the_documents_the_short_query_owns(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The set is about the TRIGRAM path; a stale row for anything else must not be counted.
+
+    Every write path reconciles from the truth, so this state should not be reachable — which
+    is why the predicate is asserted rather than hoped for: a gap row left behind for a prose
+    document (a tokenizer changed under an older catalog, a hand repair) would make `stats()`
+    report a gap the short query never had. The derived arm is the truth it is held to.
+    """
+    with Catalog(tmp_path / "db", create=True) as catalog:
+        catalog.add("prose.txt", b"plain ascii prose")
+        catalog.add("han.txt", "今天天气很好".encode(), tokenizer="trigram")
+        prose_id = catalog._conn.execute(
+            "SELECT doc_id FROM documents WHERE path = 'prose.txt'"
+        ).fetchone()["doc_id"]
+        catalog._conn.execute(
+            "INSERT OR IGNORE INTO doc_gram_gap(doc_id) VALUES (?)", (prose_id,)
+        )
+        catalog._conn.commit()
+        assert catalog._gram_uncovered_count() == 0, (
+            "a prose document was counted as a gram gap"
+        )
+        assert catalog.stats()["gram_index"]["uncovered"] == 0
+        _assert_agree(catalog, "a stale gap row for a prose document")
