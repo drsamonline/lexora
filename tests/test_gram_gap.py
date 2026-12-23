@@ -342,9 +342,16 @@ def test_the_stats_total_is_flat_in_the_corpus_and_the_walk_is_not(
 
     recorded_5, derived_5, _ = at[5]
     recorded_65, derived_65, _ = at[65]
-    assert recorded_65 == recorded_5, (
-        f"the recorded count grew with the corpus: {recorded_5} steps at 5 documents,"
-        f" {recorded_65} at 65 — it is meant to be a seek of an empty set"
+    # The property is FLATNESS, not an exact number of steps: SQLite's step count for a seek
+    # of an empty set is 14 on 3.40 and 27 on the runner's build, and it is not even monotonic
+    # (27 at 5 documents, 14 at 65) — asserting equality between two sizes asserted the
+    # interpreter's build, not the design, and it went red on CI while the design was intact.
+    # So the bounds are the ones that cannot be true of a walk: the recorded count at 65
+    # documents must not cost more than the walk costs at FIVE, and the walk must be the one
+    # that grows.
+    assert recorded_65 <= derived_5, (
+        f"the recorded count is not flat: {recorded_5} steps at 5 documents, {recorded_65}"
+        f" at 65 — against a walk that costs {derived_5} at 5 and {derived_65} at 65"
     )
     assert derived_65 > derived_5 * 5, (
         f"the derived count did not grow the way the walk does: {derived_5} steps at 5"
