@@ -82,8 +82,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: Install the package, which the CLI tests invoke
-        run: python3 -m pip install --quiet -e .
+      # `claims` runs the suite the README states a count for (`python3 -m pytest
+      # tests -q`), and pytest is a dev dependency, not a runtime one. With `-e .`
+      # alone the runner exits 1 with "No module named pytest" and gate-kit reports
+      # it as the repository's fault — "the suite the README describes does not pass"
+      # and "printed no N passed line" — while the `test` job above was green on the
+      # same commit with `.[dev,pdf,gui,ocr]` installed. The check could not run; it
+      # was not failing. Same fix as GENTOOL's gate-kit job.
+      - name: Install the package and its dev extra, which the suite needs
+        run: python3 -m pip install --quiet -e ".[dev]"
       - name: The five checks, pinned to gate-kit's canonical commit
         run: |
           git clone --quiet https://github.com/drsamonline/gate-kit /tmp/gate-kit
