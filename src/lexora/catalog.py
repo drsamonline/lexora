@@ -227,6 +227,18 @@ GRAM_GAP_COUNT_SQL = (
     " AND d.tokenizer = 'trigram'"
 )
 
+#: The DERIVED arm of `gram_index.documents`, kept as the suite's oracle and no longer run by
+#: `stats()`. That count is `COUNT(DISTINCT doc_id) FROM doc_grams`: a covering scan of every
+#: posting row, because `doc_grams` is `WITHOUT ROWID` and keyed gram-first, so "which
+#: documents" is a walk of the whole table. Measured on the 65-document shape ADR-0029 quotes:
+#: 486 / 1,644 / 6,321 VM steps at 5 / 17 / 65 live documents, against 9 steps flat for
+#: `grams` (the same table's `COUNT(*)`). The shipped answer is the arithmetic of two numbers
+#: `stats()` already has — the live trigram documents (`by_tokenizer['trigram']`, one scan of
+#: `documents` the report already paid for) minus the recorded gap (`GRAM_GAP_COUNT_SQL`,
+#: a seek of an empty set). The two cannot disagree while the gap set is true, and the
+#: differential test compares them after every write path the catalog has.
+GRAM_COVERED_COUNT_SQL = "SELECT COUNT(DISTINCT doc_id) AS n FROM doc_grams"
+
 #: The question a short query has to answer before it may trust the gram index alone: which
 #: live trigram documents hold **no** gram at all? Since schema v4 the SHIPPED answer is
 #: `GRAM_GAP_READ_SQL`; the statements below are the DERIVED arm, kept as the suite's oracle
@@ -630,6 +642,16 @@ class Catalog:
         can be in, and can prove the comparison goes red on a missed reconcile.
         """
         return self._conn.execute(GRAMS_UNCOVERED_COUNT_SQL).fetchone()[0]
+
+    def _gram_covered_count_derived(self) -> int:
+        """The derived arm of `gram_index.documents` — the oracle, not a read path.
+
+        `GRAM_COVERED_COUNT_SQL` is the statement `stats()` used to run. It is kept so the
+        suite can assert the arithmetic (`live trigram − recorded gap`) equals the count of
+        documents holding a gram in every state a catalog can be in, and can prove the
+        comparison goes red on a missed reconcile.
+        """
+        return self._conn.execute(GRAM_COVERED_COUNT_SQL).fetchone()[0]
 
     def _gram_uncovered_derived(self) -> tuple[list, int]:
         """The derived arm of ADR-0029 — the oracle, not the query path.
@@ -1254,10 +1276,15 @@ class Catalog:
         # owner should be able to see how many documents carry one and how many are
         # still waiting for the backfill.
         gram_rows = self._conn.execute("SELECT COUNT(*) AS n FROM doc_grams").fetchone()["n"]
-        gram_docs = self._conn.execute(
-            "SELECT COUNT(DISTINCT doc_id) AS n FROM doc_grams"
-        ).fetchone()["n"]
         gram_uncovered = self._gram_uncovered_count()
+        # How many live documents the gram index covers. It used to be
+        # `COUNT(DISTINCT doc_id) FROM doc_grams` — a covering scan of every posting row, and
+        # the largest number left in this report (6,321 VM steps at 65 documents against 9
+        # for `grams` beside it). It is now the arithmetic of two numbers the report already
+        # has: the live trigram documents (`by_tokenizer` above) minus the recorded gap.
+        # The derived count is kept as `_gram_covered_count_derived()` and compared by the
+        # suite after every write path, the way ADR-0029's uncovered set is.
+        gram_docs = by_tokenizer.get("trigram", 0) - gram_uncovered
         index_bytes = self.index_path.stat().st_size if self.index_path.exists() else 0
         canonical = live["canonical"] or 0
         stored = live["stored"] or 0

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+**Changed: `gram_index.documents` is arithmetic now, not a scan of every posting row.** It was
+`COUNT(DISTINCT doc_id) FROM doc_grams` — a covering scan of every posting row, because `doc_grams`
+is `WITHOUT ROWID` and keyed gram-first, so "which documents hold a gram" is a walk of the whole
+table. **Measured on the 65-document shape ADR-0029 quotes:** 486 / 1,644 / **6,321** VM steps at
+5 / 17 / 65 live documents, against **9** steps flat for `grams` (the same table's `COUNT(*)`) —
+the largest number left in the report. It is now the live trigram documents (`by_tokenizer
+['trigram']`, a scan of `documents` the report already paid for) **minus** the recorded gap
+(`GRAM_GAP_COUNT_SQL`, a seek of an empty set), so the whole `stats()` call at 65 documents falls
+from **9,088** VM steps to **2,767**. `GRAM_COVERED_COUNT_SQL` keeps the retired statement as the
+suite's oracle (`_gram_covered_count_derived()`), the same rule ADR-0029 set for the uncovered
+count: the arithmetic is compared against the posting table after every write path the catalog has,
+and a structural guard holds the derived statement to one executable occurrence, so putting the
+scan back in `stats()` turns the suite red. `tests/test_gram_gap.py` 11 → **14 tests**: the
+differential assertion now compares `gram_index.documents` after every write path, a mutation drops
+the gap subtraction and shows the count going stale with the set, and the cost test asserts the
+whole report costs less at 65 documents than the statement it used to run on its own. Three
+mutations each red on their own assertions. Suite **938 → 941 passed**, 16 skipped, ruff **85 → 85**
+findings, none new. No schema change, no new write path.
 **Changed: `stats()` stopped walking the corpus — the reporting surface reads the recorded set too
 (ADR-0029's last read path).** ADR-0029 replaced the uncovered probe on the *query* path and left
 `stats()` alone, so `gram_index.uncovered` was still answered by its own derived `COUNT(*)` over

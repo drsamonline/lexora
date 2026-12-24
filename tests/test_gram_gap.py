@@ -56,6 +56,14 @@ def _assert_agree(catalog: Catalog, state: str) -> None:
         f"stats() reports {reported} uncovered after {state}, the walk says"
         f" {catalog._gram_uncovered_count_derived()}"
     )
+    # …and the covered count beside it is the arithmetic (`live trigram − recorded gap`), so
+    # it stands or falls on the same recorded set: the number of documents that hold a gram
+    # must still equal the count of distinct doc_ids in `doc_grams`.
+    covered = catalog.stats()["gram_index"]["documents"]
+    assert covered == catalog._gram_covered_count_derived(), (
+        f"stats() reports {covered} covered documents after {state}, the posting table"
+        f" holds {catalog._gram_covered_count_derived()}"
+    )
 
 
 def _catalog(tmp_path: pathlib.Path) -> Catalog:
@@ -387,3 +395,135 @@ def test_the_count_only_counts_the_documents_the_short_query_owns(
         )
         assert catalog.stats()["gram_index"]["uncovered"] == 0
         _assert_agree(catalog, "a stale gap row for a prose document")
+
+
+def test_the_stats_covered_total_is_the_arithmetic_and_the_scan_agrees(
+    tmp_path: pathlib.Path,
+) -> None:
+    """`gram_index.documents` is now `live trigram − recorded gap`, not a walk of the postings.
+
+    The number beside `grams` was the largest one left in the report: `COUNT(DISTINCT doc_id)
+    FROM doc_grams` is a covering scan of every posting row (6,321 VM steps at 65 documents,
+    against 9 for `grams` itself). The replacement reads two numbers `stats()` already has —
+    the live trigram documents it counts for `by_tokenizer`, and the recorded gap — so this
+    test holds the arithmetic to the posting table it is a copy of, in every state a catalog
+    can be in, and checks the count is right in each.
+    """
+    with _catalog(tmp_path) as catalog:
+        assert catalog.stats()["gram_index"]["documents"] == 3
+        assert catalog._gram_covered_count_derived() == 3
+
+        catalog.add("prose.txt", b"plain ascii prose, one word at a time")
+        assert catalog.stats()["gram_index"]["documents"] == 3
+
+        catalog.add("a.txt", "今天天气更好".encode(), tokenizer="trigram")
+        assert catalog.stats()["gram_index"]["documents"] == 3
+
+        catalog.delete("b.txt")
+        assert catalog.stats()["gram_index"]["documents"] == 2
+
+        victim = catalog._conn.execute(
+            "SELECT doc_id FROM documents WHERE path = 'c.txt' AND deleted = 0"
+        ).fetchone()["doc_id"]
+        catalog._conn.execute(GRAMS_DELETE_SQL, (victim,))
+        catalog._reconcile_gram_gap(victim)
+        # The document is live and trigram, it is recorded as a gap, so it is not covered:
+        # the arithmetic and the posting table both say 1.
+        assert catalog.stats()["gram_index"]["documents"] == 1
+        assert catalog._gram_covered_count_derived() == 1
+
+        catalog.delete("c.txt")
+        assert catalog.stats()["gram_index"]["documents"] == 1
+
+
+def test_the_stats_covered_total_goes_stale_on_a_missed_reconcile(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Prove the covered-count comparison can fail — a report that cannot is decoration.
+
+    A write path drops grams and does not reconcile: the recorded gap stays empty, so the
+    arithmetic over-reports by exactly the documents that lost their grams. That is the same
+    failure `_assert_agree` prices for `uncovered`, seen from the other side.
+    """
+    with _catalog(tmp_path) as catalog:
+        victim = catalog._conn.execute(
+            "SELECT doc_id FROM documents WHERE path = 'a.txt'"
+        ).fetchone()["doc_id"]
+
+        real_reconcile = catalog._reconcile_gram_gap
+        monkeypatch.setattr(catalog, "_reconcile_gram_gap", lambda doc_id: None)
+        catalog._grams_delete(victim)
+        monkeypatch.setattr(catalog, "_reconcile_gram_gap", real_reconcile)
+
+        assert catalog._gram_covered_count_derived() == 2, "the posting table is the truth here"
+        assert catalog.stats()["gram_index"]["documents"] == 3, (
+            "the arithmetic does not know yet, and stats() reads it"
+        )
+        assert catalog.stats()["gram_index"]["documents"] != (
+            catalog._gram_covered_count_derived()
+        ), "the covered-count comparison would have stayed green on a silent miss"
+
+
+def test_the_stats_report_no_longer_runs_the_posting_scan(tmp_path: pathlib.Path) -> None:
+    """The statement is named once, as the oracle, and `stats()` does not run it.
+
+    A structural guard first: the derived statement may exist only as
+    `GRAM_COVERED_COUNT_SQL`. Putting the `COUNT(DISTINCT doc_id)` back into `stats()` turns
+    this red, which is the mutation this test is here for.
+
+    Then the measurement, on the 65-document shape ADR-0029 quotes: the whole report must now
+    cost less than the statement it used to run on its own, and the derived count is the arm
+    that grows with the corpus.
+    """
+    from lexora import catalog as catalog_module
+    from lexora.catalog import GRAM_COVERED_COUNT_SQL
+
+    source = pathlib.Path(catalog_module.__file__).read_text(encoding="utf-8")
+    executable = [
+        line for line in source.splitlines()
+        if "COUNT(DISTINCT doc_id)" in line and not line.lstrip().startswith("#")
+    ]
+    assert len(executable) == 1, (
+        f"the derived statement is executed in {len(executable)} places, not one:"
+        f" {executable}"
+    )
+
+    def cost(catalog: Catalog, fn) -> int:
+        ticks = [0]
+
+        def tick() -> int:
+            ticks[0] += 1
+            return 0
+
+        catalog._conn.set_progress_handler(tick, 1)
+        try:
+            fn()
+        finally:
+            catalog._conn.set_progress_handler(None, 0)
+        return ticks[0]
+
+    with Catalog(tmp_path / "db", create=True) as catalog:
+        at: dict[int, tuple[int, int]] = {}
+        for n in range(1, 66):
+            catalog.add(f"doc{n:03d}.txt", f"第{n}份文档 内容".encode(), tokenizer="trigram")
+            if n in (5, 65):
+                whole = cost(catalog, catalog.stats)
+                derived = cost(
+                    catalog,
+                    lambda: catalog._conn.execute(GRAM_COVERED_COUNT_SQL).fetchone(),
+                )
+                assert catalog.stats()["gram_index"]["documents"] == (
+                    catalog._gram_covered_count_derived()
+                )
+                at[n] = (whole, derived)
+
+    whole_5, derived_5 = at[5]
+    whole_65, derived_65 = at[65]
+    assert whole_65 < derived_65, (
+        f"the report still costs what the posting scan costs: stats() {whole_65} steps at 65"
+        f" documents against {derived_65} for `COUNT(DISTINCT doc_id)` alone"
+    )
+    assert derived_65 > derived_5 * 5, (
+        f"the derived count did not grow the way the scan does: {derived_5} steps at 5"
+        f" documents, {derived_65} at 65 — the comparison proves nothing"
+    )

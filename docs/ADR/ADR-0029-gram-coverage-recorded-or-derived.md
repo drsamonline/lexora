@@ -131,3 +131,28 @@ its index.
   about a truncated answer, so `_short_query()` and `stats()` are untouched.
 - `benchmarks/results-gram-coverage.json` becomes the artifact this ADR is read against; the
   claims gate fails the suite if the numbers move and this file does not.
+
+## Addendum — the reporting surface follows the decision (2026-12-24)
+
+The consequence above said `stats()` was untouched. Two increments closed that gap, both on the
+reporting surface and neither a schema change:
+
+- **`gram_index.uncovered` reads the recorded set** (`GRAM_GAP_COUNT_SQL`, a `CROSS JOIN` seek of
+  `doc_gram_gap` with the same predicate and `blobs` join as the row read). It used to inline its
+  own derived `COUNT(*)` over `documents`: 89 / 269 / 989 VM steps at 5 / 17 / 65 live documents,
+  against 14 at every size.
+- **`gram_index.documents` is now arithmetic, not a scan** (2026-12-24). It was
+  `COUNT(DISTINCT doc_id) FROM doc_grams` — a covering scan of every posting row, because
+  `doc_grams` is `WITHOUT ROWID` and keyed gram-first. Measured on the same 65-document shape:
+  **486 / 1,644 / 6,321** VM steps at 5 / 17 / 65 live documents, against **9** flat for `grams`
+  (the same table's `COUNT(*)`) — the largest number left in the report. It is now the live
+  trigram documents (`by_tokenizer['trigram']`, a scan of `documents` the report already paid
+  for) minus the recorded gap, so the whole `stats()` call at 65 documents falls from **9,088**
+  VM steps to **2,767**. `GRAM_COVERED_COUNT_SQL` keeps the retired statement as the suite's
+  oracle (`_gram_covered_count_derived()`), the same rule as the uncovered count: the arithmetic
+  is compared against the posting table after every write path, a mutation that drops the gap
+  subtraction turns four assertions red, and one that puts the scan back turns two red.
+
+No new schema, no new write path, no new invariant: the covered count is derived from the two
+recorded numbers beside it, so a missed reconcile shows up in `documents` exactly as it shows up
+in `uncovered`.
