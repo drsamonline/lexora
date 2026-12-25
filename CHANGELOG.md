@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+**Changed: `stats()` reads `documents` once, not three times.** The report walked the same table
+three times to answer one question — the deleted/superseded flag counts (**663** VM steps at 65
+documents), the live sums over `blobs` (**864**) and the tokenizer histogram (**944**): **2,471**
+steps to read one table once, and the whole report cost **2,767**. One grouped pass
+(`STATS_DOCUMENT_PASS_SQL`: `GROUP BY d.tokenizer, d.deleted, d.superseded` with one `LEFT JOIN`
+to `blobs`) answers all three — the group size is the count, the flags are in the key, the byte
+sums come from the same row — so the pass costs **1,862** at 65 documents and the whole `stats()`
+call **2,158** (pass at 5 / 17 / 65 documents: 182 / 518 / 1,862; whole report: 238 / 622 /
+2,158). `by_tokenizer` is built from the live groups only, so a tokenizer that holds nothing live
+still does not appear in it. `tests/test_stats_report.py` (4 tests) keeps the three retired
+statements as the oracle and compares the report to them in every state a catalog can be in —
+empty, live, a unicode61 document, superseded, deleted, a version that is BOTH (a later
+`delete()` tombstones superseded versions too), a tokenizer with nothing live; counts what
+SQLite was actually asked through a trace callback and `EXPLAIN QUERY PLAN` (exactly one
+statement in the report SCANS `documents`, and it is the shipped pass); and measures the cost at
+65 documents — one pass cheaper than the three walks, and the whole report cheaper than the three
+walks (**2,767 > 2,471**, so the three-walk code cannot pass it). Three mutations each red on
+their own case: the old three-walk body (three scans, cost test red), `GROUP BY` without
+`superseded` (differential red), the histogram built from every group (differential red). Suite
+**947 → 951 passed**, 15 skipped in this sandbox, ruff **85 → 85** findings, none new. No schema
+change, no new write path.
+
 **Changed: `gram_index.documents` is arithmetic now, not a scan of every posting row.** It was
 `COUNT(DISTINCT doc_id) FROM doc_grams` — a covering scan of every posting row, because `doc_grams`
 is `WITHOUT ROWID` and keyed gram-first, so "which documents hold a gram" is a walk of the whole

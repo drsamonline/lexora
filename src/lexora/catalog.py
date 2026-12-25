@@ -262,6 +262,22 @@ GRAMS_UNCOVERED_ROWS_SQL = (
     + GRAMS_UNCOVERED_WHERE
     + " ORDER BY d.doc_id LIMIT ?"
 )
+#: The one pass over `documents` that answers the whole report. `stats()` used to walk the same
+#: table three times — the deleted/superseded flags (663 VM steps at 65 documents), the live
+#: sums over `blobs` (864) and the tokenizer histogram (944), 2,471 steps to read one table
+#: once. One grouped scan answers all three: the GROUP BY key carries the tokenizer and the
+#: two flags, so `COUNT(*)` is each group's size and the byte sums come from the same row.
+#: `LEFT JOIN` on purpose: `foreign_keys=ON` makes every document's blob a certainty, so the
+#: join is a lookup that cannot miss, and the left join keeps the document totals if a
+#: catalog were ever hand-repaired into the state the foreign key forbids.
+STATS_DOCUMENT_PASS_SQL = (
+    "SELECT d.tokenizer AS tokenizer, d.deleted AS deleted, d.superseded AS superseded,"
+    " COUNT(*) AS n,"
+    " COALESCE(SUM(b.canonical_bytes), 0) AS canonical,"
+    " COALESCE(SUM(b.stored_bytes), 0) AS stored"
+    " FROM documents d LEFT JOIN blobs b ON b.sha256 = d.blob_sha256"
+    " GROUP BY d.tokenizer, d.deleted, d.superseded"
+)
 INDEX_NAME = "catalog.sqlite"
 BLOB_DIR = "blobs"
 
@@ -1246,31 +1262,35 @@ class Catalog:
 
     def stats(self) -> dict:
         """What is in here, and how much the container + index cost."""
-        row = self._conn.execute(
-            "SELECT COUNT(*) AS docs,"
-            " SUM(CASE WHEN deleted = 1 THEN 1 ELSE 0 END) AS deleted,"
-            " SUM(CASE WHEN superseded = 1 THEN 1 ELSE 0 END) AS superseded"
-            " FROM documents"
-        ).fetchone()
-        live = self._conn.execute(
-            "SELECT COUNT(*) AS n, COALESCE(SUM(b.canonical_bytes),0) AS canonical,"
-            " COALESCE(SUM(b.stored_bytes),0) AS stored"
-            " FROM documents d JOIN blobs b ON b.sha256 = d.blob_sha256"
-            " WHERE d.deleted = 0 AND d.superseded = 0"
-        ).fetchone()
-        blobs = self._conn.execute(
-            "SELECT COUNT(*) AS n, COALESCE(SUM(stored_bytes),0) AS stored FROM blobs"
-        ).fetchone()
+        # ONE pass over `documents` answers every count the report needs — the totals, the
+        # deleted and superseded flags, the live sums over `blobs`, and which index each live
+        # document sits in (ADR-0024). It used to be three walks of the same table (the flag
+        # counts 663 VM steps at 65 documents, the live sums 864, the tokenizer histogram
+        # 944: 2,471 steps to read one table once), which is what STATS_DOCUMENT_PASS_SQL's
+        # GROUP BY replaces. The histogram is built from the live groups only, so a tokenizer
+        # that holds nothing live still does not appear in it.
+        groups = self._conn.execute(STATS_DOCUMENT_PASS_SQL).fetchall()
+        documents = deleted = superseded = 0
+        live_n = canonical = stored = 0
         # Which index each live document sits in (ADR-0024). Reported rather than
         # inferred: a catalog that is mostly `trigram` pays for positions on every one
         # of those documents, and the owner should be able to see that in one number.
-        by_tokenizer = {
-            r["tokenizer"]: r["n"]
-            for r in self._conn.execute(
-                "SELECT tokenizer, COUNT(*) AS n FROM documents"
-                " WHERE deleted = 0 AND superseded = 0 GROUP BY tokenizer"
-            )
-        }
+        by_tokenizer: dict[str, int] = {}
+        for group in groups:
+            n = group["n"]
+            documents += n
+            deleted += n if group["deleted"] == 1 else 0
+            superseded += n if group["superseded"] == 1 else 0
+            if group["deleted"] == 0 and group["superseded"] == 0:
+                live_n += n
+                canonical += group["canonical"]
+                stored += group["stored"]
+                by_tokenizer[group["tokenizer"]] = (
+                    by_tokenizer.get(group["tokenizer"], 0) + n
+                )
+        blobs = self._conn.execute(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(stored_bytes),0) AS stored FROM blobs"
+        ).fetchone()
         # The gram index is the other side of the same trade: it is what answers a
         # short query without reading a blob, and it is stored per document, so the
         # owner should be able to see how many documents carry one and how many are
@@ -1286,13 +1306,11 @@ class Catalog:
         # suite after every write path, the way ADR-0029's uncovered set is.
         gram_docs = by_tokenizer.get("trigram", 0) - gram_uncovered
         index_bytes = self.index_path.stat().st_size if self.index_path.exists() else 0
-        canonical = live["canonical"] or 0
-        stored = live["stored"] or 0
         return {
-            "documents": row["docs"] or 0,
-            "deleted": row["deleted"] or 0,
-            "superseded": row["superseded"] or 0,
-            "live_documents": live["n"] or 0,
+            "documents": documents,
+            "deleted": deleted,
+            "superseded": superseded,
+            "live_documents": live_n,
             "by_tokenizer": by_tokenizer,
             "gram_index": {
                 "documents": gram_docs,
