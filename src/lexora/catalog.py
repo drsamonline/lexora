@@ -278,6 +278,19 @@ STATS_DOCUMENT_PASS_SQL = (
     " FROM documents d LEFT JOIN blobs b ON b.sha256 = d.blob_sha256"
     " GROUP BY d.tokenizer, d.deleted, d.superseded"
 )
+#: The one number the one pass cannot answer: how many blobs the store holds and what they
+#: weigh, DEAD DOCUMENTS INCLUDED. It cannot be folded into the pass over `documents` — a
+#: blob whose every document is dead is still in `blobs`, and only `compact()` removes it —
+#: so it is a walk of `blobs` (273 VM steps at 65 blobs, ~4.2 a row, growing with the table).
+#: MEASURED 2026-12-26, the question the row left open: a covering index on
+#: `blobs(stored_bytes)` turns the plan into `SCAN blobs USING COVERING INDEX blobs_stored`
+#: and changes the VM steps by NOTHING (273 at 65 blobs with and without it), while it adds
+#: 5 VM steps to every `INSERT INTO blobs` (32 -> 37) and a page to the index (4,096 B at 65
+#: blobs against the table's 24,576 B). An index that saves no steps and costs the write is
+#: not taken: `tests/test_stats_report.py` holds the measurement and fails if it goes back.
+STATS_BLOBS_SQL = (
+    "SELECT COUNT(*) AS n, COALESCE(SUM(stored_bytes),0) AS stored FROM blobs"
+)
 INDEX_NAME = "catalog.sqlite"
 BLOB_DIR = "blobs"
 
@@ -1288,9 +1301,7 @@ class Catalog:
                 by_tokenizer[group["tokenizer"]] = (
                     by_tokenizer.get(group["tokenizer"], 0) + n
                 )
-        blobs = self._conn.execute(
-            "SELECT COUNT(*) AS n, COALESCE(SUM(stored_bytes),0) AS stored FROM blobs"
-        ).fetchone()
+        blobs = self._conn.execute(STATS_BLOBS_SQL).fetchone()
         # The gram index is the other side of the same trade: it is what answers a
         # short query without reading a blob, and it is stored per document, so the
         # owner should be able to see how many documents carry one and how many are

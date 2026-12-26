@@ -24,7 +24,7 @@ import re
 import pytest
 
 from lexora import catalog as cat_mod
-from lexora.catalog import STATS_DOCUMENT_PASS_SQL, Catalog
+from lexora.catalog import STATS_BLOBS_SQL, STATS_DOCUMENT_PASS_SQL, Catalog
 
 # The three statements `stats()` ran before the one pass. They are the oracle: the report
 # must answer what they answered, in every state, or the change is a regression with a
@@ -283,3 +283,131 @@ def test_a_pass_that_drops_the_deleted_flag_goes_red(
     )
     assert "unicode61" not in oracle["by_tokenizer"]
     assert report != oracle, "the differential assertion would not have gone red"
+
+
+# ---------------------------------------------------------------------------------------
+# The `blobs` aggregate — the last walk left in the report, and the covering index that
+# was measured and NOT taken (2026-12-26).
+#
+# `stats()` reads two numbers off the whole `blobs` table (`COUNT(*)` and
+# `SUM(stored_bytes)`), dead documents included. They cannot come out of the one pass over
+# `documents`: a blob whose every document is dead is still in `blobs`, and only
+# `compact()` removes it. So it is a walk — 273 VM steps at 65 blobs, ~4.2 a row, growing
+# with the table. The row's question was whether a covering index on `blobs(stored_bytes)`
+# makes that an index-only scan cheaper than the table walk, and what it costs the write.
+#
+# The answer, measured below on the 65-document shape: it does not. The plan does become
+# `SCAN blobs USING COVERING INDEX blobs_stored`, and the VM steps are the SAME (273 with
+# and without it — an index scan still visits every row), while every `INSERT INTO blobs`
+# costs 5 more VM steps (32 -> 37) and the index takes a page of its own (4,096 B at 65
+# blobs against the table's 24,576 B). No index is added; this test holds the measurement
+# and goes red if the covering index is put in the schema.
+# ---------------------------------------------------------------------------------------
+
+BLOBS_INDEX_SQL = "CREATE INDEX blobs_stored ON blobs(stored_bytes)"
+BLOBS_INSERT_SQL = (
+    "INSERT OR IGNORE INTO blobs"
+    "(sha256, archive_rel, archive_sha256, canonical_bytes, stored_bytes, codec, created_at)"
+    " VALUES (?,?,?,?,?,?,?)"
+)
+
+
+def _steps(conn, fn) -> int:
+    """SQLite's own work for one call: a progress handler at granularity 1, as everywhere."""
+    ticks = [0]
+
+    def tick() -> int:
+        ticks[0] += 1
+        return 0
+
+    conn.set_progress_handler(tick, 1)
+    try:
+        fn()
+    finally:
+        conn.set_progress_handler(None, 0)
+    return ticks[0]
+
+
+def test_the_blobs_total_counts_a_blob_whose_documents_are_all_dead(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Why the aggregate cannot be folded into the one pass over `documents`.
+
+    `stored_bytes` in the report is the LIVE total and comes from the pass; `blobs` is the
+    whole table, so a tombstoned document's blob is still counted until `compact()` removes
+    it. A report that counted blobs from the live rows would read 0 here — the differential
+    the pass cannot answer, which is what makes the aggregate a walk of its own.
+    """
+    with _catalog(tmp_path) as catalog:
+        catalog.add("gone.txt", b"a prose document, soon deleted")
+        catalog.delete("gone.txt")
+        stats = catalog.stats()
+        assert stats["live_documents"] == 0
+        assert stats["blobs"] == 1, (
+            "a blob whose only document is dead is still in `blobs` — the live-only count"
+            " is what the one pass answers, and it is not this number"
+        )
+        assert stats["stored_bytes"] == 0, "the live byte sum comes from the pass, not blobs"
+
+        catalog.compact()
+        assert catalog.stats()["blobs"] == 0, (
+            "compaction is the only thing that removes an orphan blob; it did not"
+        )
+
+
+def test_the_blobs_aggregate_is_a_table_walk_and_a_covering_index_does_not_pay(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The measurement the row asked for, on the 65-document shape ADR-0029 quotes.
+
+    Three facts, all measured rather than read off the source: the shipped plan for the
+    aggregate is a scan of the `blobs` table with no covering index in the schema; adding
+    `blobs_stored(stored_bytes)` changes the plan to a covering-index scan and does NOT
+    lower the VM steps; and the index is not free — every `INSERT INTO blobs` pays more
+    steps and the index takes pages of its own. An index that saves no steps and costs the
+    write is not taken.
+    """
+    with Catalog(tmp_path / "db", create=True) as catalog:
+        for n in range(1, 66):
+            catalog.add(f"doc{n:03d}.txt", f"第{n}份文档 内容".encode(), tokenizer="trigram")
+        conn = catalog._conn
+
+        plan = [row["detail"] for row in conn.execute("EXPLAIN QUERY PLAN " + STATS_BLOBS_SQL)]
+        assert any(detail.startswith("SCAN blobs") for detail in plan), plan
+        assert not any("COVERING INDEX" in detail for detail in plan), (
+            f"a covering index on `blobs` is in the schema: {plan} — it was measured not to"
+            " pay (same VM steps, more on every insert); re-measure before keeping it"
+        )
+
+        walk = _steps(conn, lambda: conn.execute(STATS_BLOBS_SQL).fetchone())
+
+        row = ("f" * 64, "blobs/ff.lxz", "e" * 64, 10, 20, "zstd", "2026-12-26T00:00:00Z")
+        insert_before = _steps(conn, lambda: conn.execute(BLOBS_INSERT_SQL, row))
+        conn.rollback()
+
+        conn.execute(BLOBS_INDEX_SQL)
+        conn.commit()
+        indexed_plan = [
+            row_["detail"] for row_ in conn.execute("EXPLAIN QUERY PLAN " + STATS_BLOBS_SQL)
+        ]
+        assert any("COVERING INDEX blobs_stored" in detail for detail in indexed_plan), (
+            f"the index did not turn the aggregate into a covering-index scan: {indexed_plan}"
+        )
+
+        covered = _steps(conn, lambda: conn.execute(STATS_BLOBS_SQL).fetchone())
+        insert_after = _steps(conn, lambda: conn.execute(BLOBS_INSERT_SQL, row))
+        conn.rollback()
+
+        index_pages = conn.execute(
+            "SELECT COALESCE(SUM(pgsize), 0) FROM dbstat WHERE name = 'blobs_stored'"
+        ).fetchone()[0]
+
+    assert covered >= walk, (
+        f"the covering index made the aggregate cheaper after all: {walk} VM steps without"
+        f" it, {covered} with it — re-measure, and take the index if it holds"
+    )
+    assert insert_after > insert_before, (
+        f"the index did not cost the write: {insert_before} VM steps for an INSERT INTO"
+        f" blobs without it, {insert_after} with it"
+    )
+    assert index_pages > 0, "the covering index is taking no pages — nothing was measured"

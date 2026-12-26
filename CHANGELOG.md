@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+**Measured and NOT taken: a covering index on `blobs(stored_bytes)`.** The `blobs` aggregate in
+`stats()` (`COUNT(*)` and `SUM(stored_bytes)` over the whole table, dead documents included — a
+blob whose every document is dead stays until `compact()` removes it, so it cannot be folded into
+the one pass over `documents`) is the last walk left in the report: **273 VM steps at 65 blobs**,
+~4.2 a row, growing with the table. The question the WORKLIST row left open was whether a
+covering index makes that an index-only scan cheaper than the table walk, and what it costs the
+write. **It does not.** The plan does become `SCAN blobs USING COVERING INDEX blobs_stored`, and
+the VM steps are the SAME — **273 with and 273 without** — because an index scan still visits
+every row; while every `INSERT INTO blobs` costs **5 more VM steps (32 → 37)** and the index
+takes a page of its own (**4,096 B at 65 blobs** against the table's 24,576 B). No index is
+added. `STATS_BLOBS_SQL` is now the named statement `stats()` runs, and `tests/test_stats_report.py`
+gains 2 tests: the aggregate counts a blob whose only document is dead (the reason it is a walk
+of its own) and goes to 0 after `compact()`; and the measurement above, which asserts the shipped
+plan is a plain `SCAN blobs` with no covering index, then that adding `blobs_stored` leaves the
+steps no lower and raises the insert's — so putting the index in the schema turns the suite red.
+Two mutations each red on their own case (the index added to the schema → the plan test;
+the aggregate counting live blobs only → the dead-blob test and two others). Suite **945 → 947
+passed**, 16 skipped in this sandbox, ruff **85 → 85** findings, none new. No schema change, no
+new write path.
+
 **Changed: `stats()` reads `documents` once, not three times.** The report walked the same table
 three times to answer one question — the deleted/superseded flag counts (**663** VM steps at 65
 documents), the live sums over `blobs` (**864**) and the tokenizer histogram (**944**): **2,471**
