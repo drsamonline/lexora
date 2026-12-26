@@ -82,9 +82,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: Install the package, which the CLI tests invoke
-        run: python3 -m pip install --quiet -e .
+      # `claims` runs the suite the README states a count for (`python3 -m pytest
+      # tests -q`), so this job has to install what the `test` job installs. With
+      # `-e .` alone pytest is absent and the runner exits 1 with "No module named
+      # pytest"; with `.[dev]` alone the suite printed 931, because the extras the
+      # `test` job adds (pdf, gui, ocr) and the Qt libraries they need are what make
+      # the other tests run. Either way gate-kit reported it as the repository's
+      # fault while `test` was green on the same commit — the check could not run.
+      - name: Install Qt system libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0
+      - name: Install the package and the extras the suite needs
+        run: python3 -m pip install --quiet -e ".[dev,pdf,gui,ocr]"
       - name: The five checks, pinned to gate-kit's canonical commit
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: |
           git clone --quiet https://github.com/drsamonline/gate-kit /tmp/gate-kit
           git -C /tmp/gate-kit checkout --quiet 67be0cae27e2a9bfcc18ffc3583103eb1673131e
