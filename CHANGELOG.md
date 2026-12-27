@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+**Changed: the blob totals are RECORDED in `meta`, not walked on every `stats()`.** `stats()`
+answered `blobs` with `SELECT COUNT(*), SUM(stored_bytes) FROM blobs` — the last walk left in the
+report, **273 VM steps at 65 blobs** (~4.2 a row, growing with the table) and dead documents
+included, because a blob whose every document is dead stays until `compact()` removes it. Two
+counters beside `schema_version` (`blob_count`, `blob_stored_bytes`) now hold those totals and
+move in the same transaction as the row they describe: `add()` bumps them only when its
+`INSERT OR IGNORE INTO blobs` actually inserted a row (a deduplicated add is a no-op, so one blob
+is still one blob in the total), and `compact()` decrements by the `stored_bytes` of each orphan
+it deletes. An existing catalog is **backfilled on open** from the walk itself — no re-ingest, no
+schema version bump (no row changed shape). Reading the two counters costs **40 VM steps** at 65
+blobs against the walk's **273**; the whole `stats()` call at 65 documents is **1,925** steps.
+`STATS_BLOBS_SQL` is kept as the suite's **oracle**, the way ADR-0029 holds the recorded gram gap
+to the corpus. `tests/test_stats_report.py` 6 → **11 tests**: the counters are compared with the
+walk after every write path (empty, live, a deduplicated add, a supersede, a tombstone,
+`compact()`, a reopen); an older catalog whose two `meta` keys are deleted is backfilled on open
+and stays in step afterwards; the report is traced and asserted to run no statement that SCANS
+`blobs` (and not `STATS_BLOBS_SQL` itself), with the recorded read measured cheaper than the
+walk; and two mutations — an `add()` that inserts the blob without moving the counter, and a
+`compact()` that deletes the orphan without moving it — each turn the differential assertion red
+on their own case. Suite **947 → 952** total, **908 → 913 passed**, the same 39 environment
+failures and 16 skipped in this sandbox; ruff **85 → 85** findings, none new.
+
 **Measured and NOT taken: a covering index on `blobs(stored_bytes)`.** The `blobs` aggregate in
 `stats()` (`COUNT(*)` and `SUM(stored_bytes)` over the whole table, dead documents included — a
 blob whose every document is dead stays until `compact()` removes it, so it cannot be folded into

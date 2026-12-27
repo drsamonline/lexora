@@ -24,7 +24,13 @@ import re
 import pytest
 
 from lexora import catalog as cat_mod
-from lexora.catalog import STATS_BLOBS_SQL, STATS_DOCUMENT_PASS_SQL, Catalog
+from lexora.catalog import (
+    BLOB_COUNT_META_KEY,
+    BLOB_STORED_META_KEY,
+    STATS_BLOBS_SQL,
+    STATS_DOCUMENT_PASS_SQL,
+    Catalog,
+)
 
 # The three statements `stats()` ran before the one pass. They are the oracle: the report
 # must answer what they answered, in every state, or the change is a regression with a
@@ -411,3 +417,178 @@ def test_the_blobs_aggregate_is_a_table_walk_and_a_covering_index_does_not_pay(
         f" blobs without it, {insert_after} with it"
     )
     assert index_pages > 0, "the covering index is taking no pages — nothing was measured"
+
+
+# ---------------------------------------------------------------------------------------
+# The recorded blob totals — the walk of `blobs` replaced by two counters in `meta`
+# (2026-12-27).
+#
+# `stats()` used to walk `blobs` on every call for `COUNT(*)` and `SUM(stored_bytes)` —
+# 273 VM steps at 65 blobs, ~4.2 a row, growing with the table. The counters
+# (`blob_count`, `blob_stored_bytes`) sit beside `schema_version` in `meta` and move in
+# the same transaction as the row they describe: `add()` inserts a blob (only when the
+# INSERT is not the dedupe no-op) and `compact()` deletes the orphans; an older catalog
+# is backfilled from the walk on open. `STATS_BLOBS_SQL` is kept as the ORACLE, the way
+# ADR-0029 holds the recorded gram gap to the corpus: the counters are compared against
+# the walk after every write path, and a mutation that stops moving them turns the
+# comparison red.
+# ---------------------------------------------------------------------------------------
+
+BLOB_TOTALS_READ_SQL = (
+    "SELECT key, value FROM meta WHERE key IN ('blob_count', 'blob_stored_bytes')"
+)
+
+
+def _blob_walk(catalog: Catalog) -> tuple[int, int]:
+    """The truth: the walk `stats()` used to run, answered straight from SQLite."""
+    row = catalog._conn.execute(STATS_BLOBS_SQL).fetchone()
+    return int(row["n"] or 0), int(row["stored"] or 0)
+
+
+def _blob_recorded(catalog: Catalog) -> tuple[int, int]:
+    return catalog._blob_totals()
+
+
+def test_the_recorded_blob_totals_agree_with_the_walk_after_every_write_path(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Differential first: every state, the counters answer what the walk answers.
+
+    Empty, one live document, a deduplicated add (same bytes under a second path — one
+    row, so one blob in the total), a superseding write (the old blob is still in
+    `blobs`), a tombstone (the blob stays until `compact()`), `compact()` removing the
+    orphans, and a reopen that reads the counters back from disk.
+    """
+    with _catalog(tmp_path) as catalog:
+        assert _blob_recorded(catalog) == _blob_walk(catalog) == (0, 0)
+
+        catalog.add("a.txt", b"alpha beta gamma delta", tokenizer="trigram")
+        assert _blob_recorded(catalog) == _blob_walk(catalog)
+        assert _blob_recorded(catalog)[0] == 1
+        assert catalog.stats()["blobs"] == _blob_walk(catalog)[0]
+
+        # The same content under another path: one blob row, one blob in the counter.
+        catalog.add("copy.txt", b"alpha beta gamma delta", tokenizer="trigram")
+        assert _blob_recorded(catalog) == _blob_walk(catalog)
+        assert _blob_recorded(catalog)[0] == 1, (
+            "a deduplicated add (INSERT OR IGNORE, rowcount 0) moved the blob counter"
+        )
+
+        catalog.add("a.txt", b"alpha beta gamma epsilon", tokenizer="trigram")
+        assert _blob_recorded(catalog) == _blob_walk(catalog)
+        assert _blob_recorded(catalog)[0] == 2
+
+        catalog.delete("a.txt")
+        assert _blob_recorded(catalog) == _blob_walk(catalog)
+        assert _blob_recorded(catalog)[0] == 2, (
+            "a tombstoned document's blob is still in `blobs` until `compact()`"
+        )
+
+        catalog.compact()
+        assert _blob_recorded(catalog) == _blob_walk(catalog)
+        assert catalog.stats()["blobs"] == _blob_walk(catalog)[0]
+
+    # Reopened from disk, the counters are the ones that were written.
+    with Catalog(tmp_path / "db", create=False) as reopened:
+        assert _blob_recorded(reopened) == _blob_walk(reopened)
+
+
+def test_an_older_catalog_gets_its_blob_totals_backfilled_on_open(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A catalog written before the counters existed is seeded on open, not re-ingested."""
+    with _catalog(tmp_path) as catalog:
+        catalog.add("a.txt", b"alpha beta gamma delta", tokenizer="trigram")
+        catalog.add("b.txt", b"plain ascii prose, one word at a time")
+        catalog.delete("a.txt")
+        want = _blob_walk(catalog)
+        catalog._conn.execute(
+            "DELETE FROM meta WHERE key IN (?, ?)",
+            (BLOB_COUNT_META_KEY, BLOB_STORED_META_KEY),
+        )
+        catalog._conn.commit()
+
+    with Catalog(tmp_path / "db", create=False) as reopened:
+        assert _blob_recorded(reopened) == want, (
+            "opening an older catalog did not backfill the blob totals from the walk"
+        )
+        reopened.add("c.txt", b"another prose document")
+        assert _blob_recorded(reopened) == _blob_walk(reopened)
+        reopened.compact()
+        assert _blob_recorded(reopened) == _blob_walk(reopened)
+
+
+def test_the_report_no_longer_walks_blobs_and_the_recorded_read_is_cheaper(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The structural claim, measured: `stats()` runs no statement that SCANS `blobs`."""
+    with Catalog(tmp_path / "db", create=True) as catalog:
+        for n in range(1, 66):
+            catalog.add(f"doc{n:03d}.txt", f"第{n}份文档 内容".encode(), tokenizer="trigram")
+        conn = catalog._conn
+        statements: list[str] = []
+        conn.set_trace_callback(statements.append)
+        try:
+            report = catalog.stats()
+        finally:
+            conn.set_trace_callback(None)
+
+        selects = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
+        walks = []
+        for statement in selects:
+            plan = [
+                row["detail"] for row in conn.execute("EXPLAIN QUERY PLAN " + statement)
+            ]
+            if any(re.match(r"SCAN (blobs|b)\b", detail) for detail in plan):
+                walks.append((statement, plan))
+
+        assert report["blobs"] == _blob_walk(catalog)[0]
+        walk_steps = _steps(conn, lambda: conn.execute(STATS_BLOBS_SQL).fetchone())
+        recorded_steps = _steps(
+            conn, lambda: conn.execute(BLOB_TOTALS_READ_SQL).fetchall()
+        )
+
+    assert not walks, (
+        f"the report SCANS `blobs` again: {[plan for _, plan in walks]} — the recorded"
+        " totals replaced that walk"
+    )
+    assert STATS_BLOBS_SQL not in [s.strip() for s in selects], (
+        "the report still runs STATS_BLOBS_SQL — it is the oracle now, not the answer"
+    )
+    assert recorded_steps < walk_steps, (
+        f"the recorded read ({recorded_steps} VM steps) is not cheaper than the walk"
+        f" ({walk_steps}) — nothing was saved"
+    )
+
+
+def test_a_counter_not_moved_by_add_goes_red(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The mutation: an `add()` that inserts the blob but does not move the counter."""
+    with _catalog(tmp_path) as catalog:
+        assert _blob_recorded(catalog) == _blob_walk(catalog)
+        monkeypatch.setattr(Catalog, "_bump_blob_totals", lambda self, b, s: None)
+        catalog.add("x.txt", b"alpha beta gamma delta", tokenizer="trigram")
+        recorded, walked = _blob_recorded(catalog), _blob_walk(catalog)
+
+    assert walked[0] == 1 and recorded[0] == 0, (
+        "the mutant did not leave the counter where this test is about"
+    )
+    assert recorded != walked, "the differential assertion would not have gone red"
+
+
+def test_a_counter_not_moved_by_compact_goes_red(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The mutation: a `compact()` that deletes the orphan but does not move the counter."""
+    with _catalog(tmp_path) as catalog:
+        catalog.add("gone.txt", b"a prose document, soon deleted")
+        catalog.delete("gone.txt")
+        monkeypatch.setattr(Catalog, "_bump_blob_totals", lambda self, b, s: None)
+        catalog.compact()
+        recorded, walked = _blob_recorded(catalog), _blob_walk(catalog)
+
+    assert walked[0] == 0 and recorded[0] == 1, (
+        "the mutant did not leave the counter where this test is about"
+    )
+    assert recorded != walked, "the differential assertion would not have gone red"

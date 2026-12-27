@@ -291,6 +291,17 @@ STATS_DOCUMENT_PASS_SQL = (
 STATS_BLOBS_SQL = (
     "SELECT COUNT(*) AS n, COALESCE(SUM(stored_bytes),0) AS stored FROM blobs"
 )
+#: The two `meta` keys that RECORD what `STATS_BLOBS_SQL` walks: how many blobs the store
+#: holds and how many stored bytes they weigh, dead documents included. The walk was the
+#: last one left in the report (273 VM steps at 65 blobs, ~4.2 a row, growing with the
+#: table), so the totals are recorded instead and moved in the same transaction as the row
+#: they describe: `add()` inserts a blob (only when the insert is not the dedupe no-op) and
+#: `compact()` deletes the orphans. An existing catalog is backfilled on open, from the walk
+#: itself. `STATS_BLOBS_SQL` is kept as the suite's ORACLE, the way ADR-0029 holds the
+#: recorded gram gap to the corpus: the recorded numbers are compared against the walk after
+#: every write path, so a counter that drifts turns the suite red instead of the report lying.
+BLOB_COUNT_META_KEY = "blob_count"
+BLOB_STORED_META_KEY = "blob_stored_bytes"
 INDEX_NAME = "catalog.sqlite"
 BLOB_DIR = "blobs"
 
@@ -494,6 +505,68 @@ class Catalog:
             self._conn.execute(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
+            )
+            # The recorded blob totals: two counters beside `schema_version`, seeded from
+            # the walk on the first open of an older catalog and moved by `add()` and
+            # `compact()` from then on. Not a schema version bump — no row changed shape.
+            self._ensure_blob_totals()
+
+    def _blob_totals(self) -> tuple[int, int]:
+        """The recorded blob totals: (how many blobs, how many stored bytes)."""
+        rows = {
+            row["key"]: row["value"]
+            for row in self._conn.execute(
+                "SELECT key, value FROM meta WHERE key IN (?, ?)",
+                (BLOB_COUNT_META_KEY, BLOB_STORED_META_KEY),
+            )
+        }
+        try:
+            return int(rows[BLOB_COUNT_META_KEY]), int(rows[BLOB_STORED_META_KEY])
+        except (KeyError, ValueError) as exc:
+            raise CatalogError(
+                "the recorded blob totals are missing from `meta` — this catalog was"
+                " opened without `_ensure_blob_totals()` backfilling them from `blobs`"
+            ) from exc
+
+    def _bump_blob_totals(self, blobs: int, stored: int) -> None:
+        """Move the recorded blob totals by (blobs, stored bytes) in the caller's transaction.
+
+        An UPDATE of a row that must already be there rather than an upsert on purpose: a
+        counter that was never seeded is a migration that did not run, and creating it
+        from a delta would record the delta as the total.
+        """
+        for key, delta in ((BLOB_COUNT_META_KEY, blobs), (BLOB_STORED_META_KEY, stored)):
+            cur = self._conn.execute(
+                "UPDATE meta SET value = CAST(value AS INTEGER) + ? WHERE key = ?",
+                (delta, key),
+            )
+            if cur.rowcount != 1:
+                raise CatalogError(f"no recorded blob total under `{key}` to move")
+
+    def _ensure_blob_totals(self) -> None:
+        """Backfill the recorded blob totals on open, from the walk itself.
+
+        Runs on every open (through `_migrate`) and is a no-op once both keys are there, so
+        a catalog written before the counters existed is seeded the first time it is
+        opened and a user never has to re-ingest anything.
+        """
+        present = {
+            row["key"]
+            for row in self._conn.execute(
+                "SELECT key FROM meta WHERE key IN (?, ?)",
+                (BLOB_COUNT_META_KEY, BLOB_STORED_META_KEY),
+            )
+        }
+        if present == {BLOB_COUNT_META_KEY, BLOB_STORED_META_KEY}:
+            return
+        row = self._conn.execute(STATS_BLOBS_SQL).fetchone()
+        for key, value in (
+            (BLOB_COUNT_META_KEY, row["n"] or 0),
+            (BLOB_STORED_META_KEY, row["stored"] or 0),
+        ):
+            self._conn.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                (key, str(int(value))),
             )
 
     @staticmethod
@@ -800,12 +873,16 @@ class Catalog:
         archive_sha = hashlib.sha256((self.root / rel).read_bytes()).hexdigest()
 
         with self._conn:
-            self._conn.execute(
+            inserted = self._conn.execute(
                 "INSERT OR IGNORE INTO blobs"
                 "(sha256, archive_rel, archive_sha256, canonical_bytes, stored_bytes,"
                 " codec, created_at) VALUES (?,?,?,?,?,?,?)",
                 (sha, rel, archive_sha, len(canonical), stored, info.codec_id, _now()),
             )
+            # A deduplicated blob is a no-op INSERT (rowcount 0): the same content added
+            # twice is one row, so it is one blob in the recorded total too.
+            if inserted.rowcount == 1:
+                self._bump_blob_totals(1, stored)
             row = self._conn.execute(
                 "SELECT COALESCE(MAX(version), 0) AS v FROM documents WHERE path = ?",
                 (path,),
@@ -1186,7 +1263,11 @@ class Catalog:
                             pass
                     self._conn.execute("DELETE FROM documents WHERE doc_id = ?", (doc_id,))
                 for sha in orphans:
+                    orphan = self._conn.execute(
+                        "SELECT stored_bytes FROM blobs WHERE sha256 = ?", (sha,)
+                    ).fetchone()
                     self._conn.execute("DELETE FROM blobs WHERE sha256 = ?", (sha,))
+                    self._bump_blob_totals(-1, -(orphan["stored_bytes"] if orphan else 0))
             for sha in orphans:
                 rel = f"{BLOB_DIR}/{sha[:2]}/{sha}.lxz"
                 try:
@@ -1301,7 +1382,10 @@ class Catalog:
                 by_tokenizer[group["tokenizer"]] = (
                     by_tokenizer.get(group["tokenizer"], 0) + n
                 )
-        blobs = self._conn.execute(STATS_BLOBS_SQL).fetchone()
+        # The blob totals are RECORDED in `meta` and moved by `add()`/`compact()`, not
+        # walked here: the walk was 273 VM steps at 65 blobs and grew with the table.
+        # `STATS_BLOBS_SQL` stays as the oracle the suite compares the counters against.
+        blob_count, _blob_stored = self._blob_totals()
         # The gram index is the other side of the same trade: it is what answers a
         # short query without reading a blob, and it is stored per document, so the
         # owner should be able to see how many documents carry one and how many are
@@ -1328,7 +1412,7 @@ class Catalog:
                 "grams": gram_rows,
                 "uncovered": gram_uncovered,
             },
-            "blobs": blobs["n"] or 0,
+            "blobs": blob_count,
             "canonical_bytes": canonical,
             "stored_bytes": stored,
             "ratio": (stored / canonical) if canonical else 1.0,
