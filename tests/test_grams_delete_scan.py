@@ -265,5 +265,6 @@ def test_the_index_does_not_change_the_schema_version(tmp_path: pathlib.Path) ->
     assert version == str(SCHEMA_VERSION), (
         f"the catalog reports schema {version}, the module {SCHEMA_VERSION}"
     )
-    assert version == "4", f"ADR-0029's table is a shape change: expected 4, got {version}"
+    # v5: the document row carries the blob's two byte numbers (the LEFT JOIN in `stats()`).
+    assert version == "5", f"the carried byte columns are a shape change: expected 5, got {version}"
     assert sqlite3.sqlite_version_info >= (3, 8, 0)

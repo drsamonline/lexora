@@ -154,7 +154,7 @@ def test_a_v3_catalog_is_migrated_in_place_and_nobody_re_ingests(tmp_path: pathl
         version = catalog._conn.execute(
             "SELECT value FROM meta WHERE key = 'schema_version'"
         ).fetchone()["value"]
-        assert version == str(SCHEMA_VERSION) == "4", f"the catalog reports schema {version}"
+        assert version == str(SCHEMA_VERSION) == "5", f"the catalog reports schema {version}"
         assert catalog._conn.execute(
             "SELECT COUNT(*) FROM documents"
         ).fetchone()[0] == before, "the migration changed the document rows"
@@ -251,9 +251,10 @@ def test_the_recorded_read_does_not_walk_the_documents_table(tmp_path: pathlib.P
     )
 
 
-def test_the_schema_version_says_v4() -> None:
-    """The version is a promise: a catalog stamped v3 never reconciled a gap row."""
-    assert SCHEMA_VERSION == 4
+def test_the_schema_version_says_v5() -> None:
+    """The version is a promise: v4 reconciled a gap row, v5 carries the blob bytes on the
+    document row (the LEFT JOIN `stats()` ran once per document row)."""
+    assert SCHEMA_VERSION == 5
     assert sqlite3.sqlite_version_info >= (3, 8, 0)
 
 

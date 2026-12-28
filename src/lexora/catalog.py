@@ -61,7 +61,11 @@ from lexora.container import (
 #: where ADR-0028's index deliberately was not: the write paths changed behaviour, not
 #: only the shape, so a catalog that says "v3" is a catalog whose `add`/`delete` never
 #: reconciled a gap row — and the recorded read would answer from an empty set.
-SCHEMA_VERSION = 4
+#: v5: the `documents` row CARRIES the two byte numbers of its blob
+#: (`canonical_bytes`, `stored_bytes`), so the one pass in `stats()` no longer LEFT JOINs
+#: `blobs` once per document row. The row shape changed, so this IS a version bump: a
+#: catalog that says v4 has the columns only because the migration backfilled them.
+SCHEMA_VERSION = 5
 
 # Contentless (`content=''`): FTS5 stores the inverted index only, never a second
 # uncompressed copy of the text. Measured on 18.2 MiB of Gutenberg prose this costs
@@ -270,12 +274,18 @@ GRAMS_UNCOVERED_ROWS_SQL = (
 #: `LEFT JOIN` on purpose: `foreign_keys=ON` makes every document's blob a certainty, so the
 #: join is a lookup that cannot miss, and the left join keeps the document totals if a
 #: catalog were ever hand-repaired into the state the foreign key forbids.
+#: The byte sums come off the DOCUMENT row, not a LEFT JOIN to `blobs`: the join was a
+#: lookup per document row, 788 of the pass's 1,862 VM steps at 65 documents (the pass
+#: without it was 1,074). Carrying the two numbers on `documents` (schema v5) costs 4 VM
+#: steps on `add()` and nothing in pages, and brings the pass to 1,470 and the whole
+#: report to 1,533. They are copied from the blob at insert and the blob is immutable per
+#: SHA-256, so the copy cannot drift; an older catalog is backfilled on open.
 STATS_DOCUMENT_PASS_SQL = (
     "SELECT d.tokenizer AS tokenizer, d.deleted AS deleted, d.superseded AS superseded,"
     " COUNT(*) AS n,"
-    " COALESCE(SUM(b.canonical_bytes), 0) AS canonical,"
-    " COALESCE(SUM(b.stored_bytes), 0) AS stored"
-    " FROM documents d LEFT JOIN blobs b ON b.sha256 = d.blob_sha256"
+    " COALESCE(SUM(d.canonical_bytes), 0) AS canonical,"
+    " COALESCE(SUM(d.stored_bytes), 0) AS stored"
+    " FROM documents d"
     " GROUP BY d.tokenizer, d.deleted, d.superseded"
 )
 #: The one number the one pass cannot answer: how many blobs the store holds and what they
@@ -417,6 +427,8 @@ class Catalog:
                     added_at    TEXT NOT NULL,
                     tokenizer   TEXT NOT NULL DEFAULT 'unicode61',
                     canonicalizer_version TEXT,
+                    canonical_bytes INTEGER NOT NULL DEFAULT 0,
+                    stored_bytes    INTEGER NOT NULL DEFAULT 0,
                     UNIQUE(path, version)
                 );
                 CREATE INDEX IF NOT EXISTS documents_path ON documents(path);
@@ -473,6 +485,18 @@ class Catalog:
                 self._conn.execute(
                     "ALTER TABLE documents ADD COLUMN canonicalizer_version TEXT"
                 )
+            if "canonical_bytes" not in columns or "stored_bytes" not in columns:
+                # v5: the two byte numbers the blob holds, copied onto the document row so
+                # `stats()` does not LEFT JOIN `blobs` per document row. Backfilled from
+                # the blob each document names — a migration that made a user re-ingest
+                # their documents would not be a migration.
+                for column in ("canonical_bytes", "stored_bytes"):
+                    if column not in columns:
+                        self._conn.execute(
+                            f"ALTER TABLE documents ADD COLUMN {column}"
+                            " INTEGER NOT NULL DEFAULT 0"
+                        )
+                self._backfill_document_bytes()
             if "documents_fts_trigram" not in tables:
                 self._conn.execute(FTS_TRIGRAM_SCHEMA)
             if "doc_grams" not in tables:
@@ -568,6 +592,22 @@ class Catalog:
                 "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
                 (key, str(int(value))),
             )
+
+    def _backfill_document_bytes(self) -> None:
+        """Fill the two carried byte columns on an older catalog, from the blob it names.
+
+        Runs inside the migration's transaction, once, when the columns are added. A
+        document whose blob row is somehow missing keeps 0 — the same answer the LEFT
+        JOIN gave a missing blob (COALESCE over NULL), so the backfill cannot turn a
+        hand-repaired catalog into a different report.
+        """
+        self._conn.execute(
+            "UPDATE documents SET"
+            " canonical_bytes = COALESCE((SELECT b.canonical_bytes FROM blobs b"
+            "   WHERE b.sha256 = documents.blob_sha256), 0),"
+            " stored_bytes = COALESCE((SELECT b.stored_bytes FROM blobs b"
+            "   WHERE b.sha256 = documents.blob_sha256), 0)"
+        )
 
     @staticmethod
     def _table_for(tokenizer: str) -> str:
@@ -907,10 +947,10 @@ class Catalog:
             cur = self._conn.execute(
                 "INSERT INTO documents"
                 "(path, version, blob_sha256, title, metadata, added_at, tokenizer,"
-                " canonicalizer_version)"
-                " VALUES (?,?,?,?,?,?,?,?)",
+                " canonicalizer_version, canonical_bytes, stored_bytes)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (path, version, sha, title, meta_json, _now(), tokenizer,
-                 canonicalizer_version),
+                 canonicalizer_version, len(canonical), stored),
             )
             doc_id = int(cur.lastrowid)
             self._fts_insert(doc_id, path, title,
@@ -949,14 +989,14 @@ class Catalog:
         """Fetch one live document by path or doc_id, decoding and verifying it."""
         if isinstance(path_or_id, int):
             row = self._conn.execute(
-                "SELECT d.*, b.canonical_bytes, b.stored_bytes, b.codec, b.archive_rel"
+                "SELECT d.*, b.codec, b.archive_rel"
                 " FROM documents d JOIN blobs b ON b.sha256 = d.blob_sha256"
                 " WHERE d.doc_id = ? AND d.deleted = 0 AND d.superseded = 0",
                 (path_or_id,),
             ).fetchone()
         else:
             row = self._conn.execute(
-                "SELECT d.*, b.canonical_bytes, b.stored_bytes, b.codec, b.archive_rel"
+                "SELECT d.*, b.codec, b.archive_rel"
                 " FROM documents d JOIN blobs b ON b.sha256 = d.blob_sha256"
                 " WHERE d.path = ? AND d.deleted = 0 AND d.superseded = 0",
                 (path_or_id,),
@@ -1180,7 +1220,7 @@ class Catalog:
             params.extend(ids)
 
         sql = (
-            "SELECT d.*, b.canonical_bytes, b.stored_bytes, b.codec, b.archive_rel"
+            "SELECT d.*, b.codec, b.archive_rel"
             " FROM documents d JOIN blobs b ON b.sha256 = d.blob_sha256"
             f" WHERE {' AND '.join(where)} ORDER BY d.path LIMIT ?"
         )

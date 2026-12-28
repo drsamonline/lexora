@@ -184,8 +184,9 @@ def test_the_report_scans_documents_once(tmp_path: pathlib.Path) -> None:
         "the pass is not grouped: the flag counts, the histogram and the sums cannot all"
         " come out of one ungrouped scan"
     )
-    assert any("LEFT-JOIN" in detail for detail in plan), (
-        f"the pass no longer joins `blobs`: {plan}"
+    assert not any("JOIN" in detail for detail in plan), (
+        f"the pass joins `blobs` again: {plan} — the byte sums come off the document row"
+        " now (schema v5); the join was 788 of the pass's 1,862 VM steps at 65 documents"
     )
 
 
@@ -592,3 +593,179 @@ def test_a_counter_not_moved_by_compact_goes_red(
         "the mutant did not leave the counter where this test is about"
     )
     assert recorded != walked, "the differential assertion would not have gone red"
+
+
+# ---------------------------------------------------------------------------------------
+# The byte sums come off the DOCUMENT row, not a LEFT JOIN to `blobs` (schema v5,
+# 2026-12-28).
+#
+# The one pass joined `blobs` once per document row for the two byte sums. Measured at 65
+# documents: the pass was 1,862 VM steps, and the same grouped pass with the join removed
+# and the sums taken from `documents` is 1,470 — the join was 788 of it (a pass with no
+# sums at all was 1,074). So `documents` now carries `canonical_bytes` and `stored_bytes`,
+# copied from the blob at insert: +4 VM steps on `add()` (1,239 -> 1,243), no extra pages
+# on insert, and the whole `stats()` report goes 1,925 -> 1,533.
+#
+# A carried copy is only an improvement if it is the SAME number the blob holds, so the
+# tests below are differential: the joined statement is kept here as the oracle and the
+# report is compared to it after every write path. An older catalog is backfilled on open.
+# ---------------------------------------------------------------------------------------
+
+RETIRED_JOIN_PASS_SQL = (
+    "SELECT d.tokenizer AS tokenizer, d.deleted AS deleted, d.superseded AS superseded,"
+    " COUNT(*) AS n,"
+    " COALESCE(SUM(b.canonical_bytes), 0) AS canonical,"
+    " COALESCE(SUM(b.stored_bytes), 0) AS stored"
+    " FROM documents d LEFT JOIN blobs b ON b.sha256 = d.blob_sha256"
+    " GROUP BY d.tokenizer, d.deleted, d.superseded"
+)
+
+
+def _joined_pass(catalog: Catalog) -> dict:
+    """The pass as it ran with the LEFT JOIN — the oracle for the carried bytes."""
+    return {
+        row["tokenizer"] + f"/{row['deleted']}/{row['superseded']}": (
+            row["n"], row["canonical"], row["stored"]
+        )
+        for row in catalog._conn.execute(RETIRED_JOIN_PASS_SQL)
+    }
+
+
+def _carried_pass(catalog: Catalog) -> dict:
+    return {
+        row["tokenizer"] + f"/{row['deleted']}/{row['superseded']}": (
+            row["n"], row["canonical"], row["stored"]
+        )
+        for row in catalog._conn.execute(STATS_DOCUMENT_PASS_SQL)
+    }
+
+
+def test_the_carried_bytes_answer_what_the_join_answered_after_every_write_path(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Differential first: the document row's bytes equal the blob's after every write."""
+    with _catalog(tmp_path) as catalog:
+        assert _carried_pass(catalog) == _joined_pass(catalog) == {}
+
+        catalog.add("a.txt", b"alpha beta gamma delta", tokenizer="trigram")
+        assert _carried_pass(catalog) == _joined_pass(catalog)
+
+        # A deduplicated add: same bytes under another path, one blob row, two documents.
+        catalog.add("copy.txt", b"alpha beta gamma delta", tokenizer="trigram")
+        assert _carried_pass(catalog) == _joined_pass(catalog)
+
+        # A superseding write: the old version stays, carrying the OLD blob's bytes.
+        catalog.add("a.txt", b"alpha beta gamma epsilon", tokenizer="trigram")
+        assert _carried_pass(catalog) == _joined_pass(catalog)
+
+        catalog.add("prose.txt", b"plain ascii prose, one word at a time")
+        catalog.delete("prose.txt")
+        assert _carried_pass(catalog) == _joined_pass(catalog)
+
+        catalog.compact()
+        assert _carried_pass(catalog) == _joined_pass(catalog)
+        assert _report(catalog) == _oracle(catalog)
+
+    with Catalog(tmp_path / "db", create=False) as reopened:
+        assert _carried_pass(reopened) == _joined_pass(reopened)
+
+
+def test_the_report_is_cheaper_than_the_join_it_replaced(tmp_path: pathlib.Path) -> None:
+    """The measurement the row asked for: the join was the cost, and the copy is cheaper.
+
+    On the 65-document shape ADR-0029 quotes. The relations, not the absolute numbers, are
+    asserted: the shipped pass costs less than the joined pass it replaced, and the WHOLE
+    report now costs less than that one joined statement did.
+    """
+    with Catalog(tmp_path / "db", create=True) as catalog:
+        for n in range(1, 66):
+            catalog.add(f"doc{n:03d}.txt", f"第{n}份文档 内容".encode(), tokenizer="trigram")
+        conn = catalog._conn
+        joined = _steps(conn, lambda: conn.execute(RETIRED_JOIN_PASS_SQL).fetchall())
+        shipped = _steps(conn, lambda: conn.execute(STATS_DOCUMENT_PASS_SQL).fetchall())
+        whole = _steps(conn, catalog.stats)
+        plan = [row["detail"] for row in conn.execute("EXPLAIN QUERY PLAN " + STATS_DOCUMENT_PASS_SQL)]
+
+    assert not any("JOIN" in detail for detail in plan), (
+        f"the shipped pass joins `blobs` again: {plan}"
+    )
+    assert shipped < joined, (
+        f"the carried-bytes pass ({shipped} VM steps) is not cheaper than the joined pass"
+        f" it replaced ({joined}) — the join was the cost"
+    )
+    assert whole < joined, (
+        f"the whole report ({whole} VM steps) still costs more than the single joined pass"
+        f" did ({joined})"
+    )
+
+
+def test_a_v4_catalog_gets_its_document_bytes_backfilled_on_open(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A v4 catalog has no byte columns: opening it adds them, from the blob, not a re-ingest."""
+    with _catalog(tmp_path) as catalog:
+        catalog.add("a.txt", b"alpha beta gamma delta", tokenizer="trigram")
+        catalog.add("b.txt", b"plain ascii prose, one word at a time")
+        catalog.add("a.txt", b"alpha beta gamma epsilon", tokenizer="trigram")
+        catalog.delete("b.txt")
+        want = _joined_pass(catalog)
+        conn = catalog._conn
+        # Back to the v4 shape: the documents table without the two carried columns.
+        conn.execute("ALTER TABLE documents RENAME TO documents_v4")
+        conn.execute(
+            "CREATE TABLE documents ("
+            " doc_id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL,"
+            " version INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,"
+            " superseded INTEGER NOT NULL DEFAULT 0,"
+            " blob_sha256 TEXT NOT NULL REFERENCES blobs(sha256), title TEXT,"
+            " metadata TEXT NOT NULL DEFAULT '{}', added_at TEXT NOT NULL,"
+            " tokenizer TEXT NOT NULL DEFAULT 'unicode61',"
+            " canonicalizer_version TEXT, UNIQUE(path, version))"
+        )
+        conn.execute(
+            "INSERT INTO documents SELECT doc_id, path, version, deleted, superseded,"
+            " blob_sha256, title, metadata, added_at, tokenizer, canonicalizer_version"
+            " FROM documents_v4"
+        )
+        conn.execute("DROP TABLE documents_v4")
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '4')")
+        conn.commit()
+        rows_before = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+        blobs_before = conn.execute("SELECT COUNT(*) FROM blobs").fetchone()[0]
+
+    with Catalog(tmp_path / "db", create=False) as reopened:
+        conn = reopened._conn
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(documents)")}
+        assert {"canonical_bytes", "stored_bytes"} <= columns, (
+            "opening a v4 catalog did not add the carried byte columns"
+        )
+        assert conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == rows_before
+        assert conn.execute("SELECT COUNT(*) FROM blobs").fetchone()[0] == blobs_before
+        assert _carried_pass(reopened) == want == _joined_pass(reopened), (
+            "the backfill did not copy the blob's bytes onto the document rows"
+        )
+        assert _report(reopened) == _oracle(reopened)
+        assert conn.execute(
+            "SELECT value FROM meta WHERE key = 'schema_version'"
+        ).fetchone()["value"] == "5"
+        # And a write after the migration still carries the right bytes.
+        reopened.add("c.txt", b"another prose document, added after the migration")
+        assert _carried_pass(reopened) == _joined_pass(reopened)
+
+
+def test_a_document_row_that_does_not_carry_its_blobs_bytes_goes_red(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The mutation: one row whose carried bytes are zero, the way a missed copy would leave it."""
+    with _catalog(tmp_path) as catalog:
+        catalog.add("a.txt", b"alpha beta gamma delta", tokenizer="trigram")
+        assert _carried_pass(catalog) == _joined_pass(catalog)
+        catalog._conn.execute("UPDATE documents SET canonical_bytes = 0, stored_bytes = 0")
+        catalog._conn.commit()
+        carried, joined = _carried_pass(catalog), _joined_pass(catalog)
+
+    assert joined and all(entry[1] > 0 for entry in joined.values()), (
+        "the fixture has no bytes to lose — the mutation is decoration"
+    )
+    assert carried != joined, "the differential assertion would not have gone red"
+    assert all(entry[1] == 0 for entry in carried.values())

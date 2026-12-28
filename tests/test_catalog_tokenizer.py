@@ -499,8 +499,11 @@ def test_a_v1_catalog_is_migrated_in_place(tmp_path: Path) -> None:
         # in the same pass — a v1 catalog that reached v3 but not v4 would answer every
         # short query from a set nobody maintains.
         assert "doc_gram_gap" in tables
+        # Schema v5 carries the blob's two byte numbers on the document row; the migration
+        # backfills them from the blob, so the v1 row is complete without a re-ingest.
+        assert {"canonical_bytes", "stored_bytes"} <= columns
         assert cat._conn.execute(
-            "SELECT value FROM meta WHERE key = 'schema_version'").fetchone()["value"] == "4"
+            "SELECT value FROM meta WHERE key = 'schema_version'").fetchone()["value"] == "5"
 
 
 def test_a_document_written_after_migration_defaults_to_unicode61(tmp_path: Path) -> None:
