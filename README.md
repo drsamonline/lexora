@@ -185,7 +185,7 @@ Verified in-container (2026-10-29):
 ```bash
 pip install -e .                         # required: the GUI service spawns `python3 -m lexora.cli`
 export LEXORA_ZIPTASTIC=/path/to/ziptastic   # required for the codec adapter tests
-python3 -m pytest -q                     # 933 passed, 15 skipped (3m 38s; includes fuzz + interruption suites)
+python3 -m pytest -q                     # 941 passed, 16 skipped (includes fuzz + interruption suites)
 QT_QPA_PLATFORM=offscreen python3 -m pytest -q   # same, incl. offscreen GUI widget tests (needs pyside6 + libegl1)
 python3 scripts/linkcheck.py             # docs integrity gate — ALL INTERNAL LINKS OK
 ```
@@ -196,9 +196,9 @@ service spawns a subprocess, and a subprocess does not inherit `sys.path`. Witho
 `$LEXORA_ZIPTASTIC` the adapter tests skip. Both were missing from this list until 2026-11-18,
 which is why the count here said 492 when the suite had grown to 716.
 
-The count depends on what is installed, and every number is real: **716 passed, 13 skipped** on a
-bare checkout with the two prerequisites above, and **773 passed, 12 skipped** in CI, which also
-installs PySide6 and `lexora-lang-hi`.
+The count depends on what is installed, and every number is real: **941 passed, 16 skipped** on a
+checkout with `pip install -e .` and pytest, and **988 passed, 13 skipped** in CI, which also
+installs the `[dev,pdf,gui,ocr]` extras (both measured 2026-12-24 on `29cfb65`).
 
 **Neither number is quoted as a target.** Both changed inside one day — CI read 743/11 this morning
 and 773/12 by the afternoon, with no code change between them, because a conditional install
