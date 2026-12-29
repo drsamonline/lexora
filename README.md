@@ -197,8 +197,8 @@ service spawns a subprocess, and a subprocess does not inherit `sys.path`. Witho
 which is why the count here said 492 when the suite had grown to 716.
 
 The count depends on what is installed, and every number is real: **716 passed, 13 skipped** on a
-bare checkout with the two prerequisites above, and **773 passed, 12 skipped** in CI, which also
-installs PySide6 and `lexora-lang-hi`.
+bare checkout with the two prerequisites above, and **1003 passed** in CI, which installs
+`-e ".[dev,pdf,gui,ocr]"` — the figure the gate-kit job read on 2026-12-29.
 
 **Neither number is quoted as a target.** Both changed inside one day — CI read 743/11 this morning
 and 773/12 by the afternoon, with no code change between them, because a conditional install
