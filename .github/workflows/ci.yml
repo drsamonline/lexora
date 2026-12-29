@@ -82,8 +82,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: Install the package, which the CLI tests invoke
-        run: python3 -m pip install --quiet -e .
+      # The same extras the test job above installs. Without `pdf` eight ingest tests fail on a missing
+      # pypdf; without the others the suite skips and its total is not the one the README states.
+      - name: Install the package and its extras, which the CLI and ingest tests invoke
+        run: python3 -m pip install --quiet -e ".[dev,pdf,gui,ocr]"
       - name: The five checks, pinned to gate-kit's canonical commit
         run: |
           git clone --quiet https://github.com/drsamonline/gate-kit /tmp/gate-kit
