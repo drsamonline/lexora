@@ -82,11 +82,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      # The same extras the test job above installs. Without `pdf` eight ingest tests fail on a missing
-      # pypdf; without the others the suite skips and its total is not the one the README states.
+      # The same three things the test job above does, for the same reasons: PySide6 cannot be imported
+      # on a bare runner without these libraries, `pdf` is what the ingest tests need (eight fail
+      # without pypdf), and QT_QPA_PLATFORM=offscreen is what lets the GUI suite run headless.
+      - name: Install Qt system libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0
       - name: Install the package and its extras, which the CLI and ingest tests invoke
         run: python3 -m pip install --quiet -e ".[dev,pdf,gui,ocr]"
       - name: The five checks, pinned to gate-kit's canonical commit
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: |
           git clone --quiet https://github.com/drsamonline/gate-kit /tmp/gate-kit
           git -C /tmp/gate-kit checkout --quiet 67be0cae27e2a9bfcc18ffc3583103eb1673131e
