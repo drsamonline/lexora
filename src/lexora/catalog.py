@@ -280,6 +280,17 @@ GRAMS_UNCOVERED_ROWS_SQL = (
 #: steps on `add()` and nothing in pages, and brings the pass to 1,470 and the whole
 #: report to 1,533. They are copied from the blob at insert and the blob is immutable per
 #: SHA-256, so the copy cannot drift; an older catalog is backfilled on open.
+#: MEASURED 2026-12-29, the question the row left open: would a RECORDED aggregate — one
+#: row per (tokenizer, deleted, superseded) group with its count and two byte sums, moved
+#: on every write the way the blob totals in `meta` are — be cheaper than this pass? The
+#: read says yes (14 VM steps for the table, 38 with four groups, against 1,470 here), but
+#: every write pays for it: 47 VM steps for the upsert an `add()` would do, 37 for the
+#: move a supersede or a delete would do (84 either way), and a 1,497-step backfill on the
+#: first open of an older catalog. That is ~31 writes per `stats()` call before it breaks
+#: even, and `stats()` is a report the CLI runs once per verb (`lexora db init`,
+#: `lexora db stats` — two call sites, none in the GUI). Not taken: the pass stays, and
+#: `tests/test_stats_report.py` holds the measurement and fails if a `doc_aggregates`
+#: table is put in the schema.
 STATS_DOCUMENT_PASS_SQL = (
     "SELECT d.tokenizer AS tokenizer, d.deleted AS deleted, d.superseded AS superseded,"
     " COUNT(*) AS n,"

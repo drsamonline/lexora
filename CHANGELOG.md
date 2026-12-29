@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+**Measured and NOT taken: a recorded per-(tokenizer, deleted, superseded) document aggregate
+(2026-12-29).** The one grouped pass over `documents` is the last walk left in `stats()` —
+**1,470 of the report's 1,533 VM steps at 65 documents**. The question the WORKLIST row left
+open was whether a recorded aggregate (one row per `(tokenizer, deleted, superseded)` group
+with its count and its two byte sums, moved on every write the way the blob totals in `meta`
+are) is cheaper than that pass. **On the read side it is:** the table reads in **14 VM steps**
+(38 with four groups) against the pass's 1,470. **The write side is what decides it:** the
+upsert an `add()` would do costs **47 VM steps**, the move a supersede or a delete would do
+**37** (so **84** for either), and the first open of an older catalog pays a **1,497-step**
+backfill. That is **~31 writes per `stats()` call** before it breaks even — and `stats()` is a
+report the CLI runs once per verb (`lexora db init`, `lexora db stats`; nothing in the GUI
+calls it), so it does not pay. No `doc_aggregates` table is added, no write path changes, no
+schema change; the pass stays. `tests/test_stats_report.py` 15 → **16 tests**: the measurement
+above is pinned — the schema must carry no `doc_aggregates` table, the aggregate read is
+measured cheaper than the pass (so the question is not settled by the read alone), the two
+write statements are measured warm, and the break-even must still be above 20 writes per
+`stats()` call. One mutation red on its own case: a `doc_aggregates` table added to
+`_create_schema()` turns the test red. Suite **955 → 956 passed**, the same 7 environment
+failures and 15 skipped in this sandbox; ruff **56** findings, none new.
+
 **Changed: the document row CARRIES its blob's two byte numbers, so `stats()` no longer LEFT JOINs `blobs` per row (schema v5, 2026-12-28).** The one grouped pass over `documents` joined `blobs` once per document row for `canonical_bytes` and `stored_bytes` — **measured at 65 documents: the pass was 1,862 VM steps and the same pass without the join and without any byte sums was 1,074, so the join was 788 of it** (a per-row index lookup). `documents` now carries `canonical_bytes` and `stored_bytes`, copied from the blob at insert: the pass is **1,470 VM steps** and the whole `stats()` call **1,925 → 1,533**; `add()` costs **4 more VM steps** (1,239 → 1,243) and takes no extra pages on insert. The blob is immutable per SHA-256 and the document row's bytes are fixed at insert, so the copy cannot drift; a v4 catalog is **backfilled on open** from the blob each document names (`_backfill_document_bytes()`), no re-ingest. The three `SELECT d.*, b.canonical_bytes, …` reads (`get()`, `list()`) take the bytes from the document row now instead of selecting them twice. `SCHEMA_VERSION` **4 → 5**. `tests/test_stats_report.py` 11 → **15 tests**: the carried pass is compared with the retired joined statement after every write path (empty, deduplicated add, supersede, tombstone, `compact()`, reopen); the measurement above (the shipped pass is cheaper than the joined pass, and the whole report is cheaper than that one joined statement was); a v4 catalog stripped of the columns is backfilled on open and agrees with the oracle; and the mutation — one row whose carried bytes are zero, the way a missed copy would leave it — turns the differential assertion red. Suite **951 → 955 passed**, the same 7 environment failures (doctor 5, offline 2) and 15 skipped in this sandbox; ruff 56 findings, none new.
 
 **Changed: the blob totals are RECORDED in `meta`, not walked on every `stats()`.** `stats()`

@@ -769,3 +769,111 @@ def test_a_document_row_that_does_not_carry_its_blobs_bytes_goes_red(
     )
     assert carried != joined, "the differential assertion would not have gone red"
     assert all(entry[1] == 0 for entry in carried.values())
+
+
+# ---------------------------------------------------------------------------------------
+# Measured and NOT taken: a recorded per-(tokenizer, deleted, superseded) aggregate table
+# (2026-12-29).
+#
+# The grouped pass over `documents` is the last walk left in the report — 1,470 of the
+# report's 1,533 VM steps at 65 documents. The one cheaper read left is a recorded
+# aggregate: one row per (tokenizer, deleted, superseded) group with its count and its two
+# byte sums, moved on every write the way the blob totals in `meta` are. Measured on the
+# same 65-document shape: reading such a table costs 14 VM steps (38 with four groups)
+# against the pass's 1,470 — but every write pays for it: 47 VM steps for the upsert an
+# `add()` would do, 37 for the move a supersede or a delete would do (84 for either), and
+# a 1,497-step backfill on the first open of an older catalog. That is ~31 writes per
+# `stats()` call before the aggregate breaks even, and `stats()` is a report the CLI runs
+# once per verb (`lexora db init`, `lexora db stats` — two call sites, none in the GUI).
+# It does not pay, so no such table is added; this test holds the measurement and goes
+# red if one is put in the schema.
+# ---------------------------------------------------------------------------------------
+
+DOC_AGGREGATE_SCHEMA = (
+    "CREATE TABLE doc_aggregates ("
+    " tokenizer TEXT NOT NULL, deleted INTEGER NOT NULL, superseded INTEGER NOT NULL,"
+    " n INTEGER NOT NULL, canonical INTEGER NOT NULL, stored INTEGER NOT NULL,"
+    " PRIMARY KEY (tokenizer, deleted, superseded))"
+)
+DOC_AGGREGATE_BACKFILL = (
+    "INSERT INTO doc_aggregates"
+    " SELECT tokenizer, deleted, superseded, COUNT(*),"
+    " COALESCE(SUM(canonical_bytes), 0), COALESCE(SUM(stored_bytes), 0)"
+    " FROM documents GROUP BY tokenizer, deleted, superseded"
+)
+DOC_AGGREGATE_READ = (
+    "SELECT tokenizer, deleted, superseded, n, canonical, stored FROM doc_aggregates"
+)
+DOC_AGGREGATE_UPSERT = (
+    "INSERT INTO doc_aggregates(tokenizer, deleted, superseded, n, canonical, stored)"
+    " VALUES (?,?,?,?,?,?)"
+    " ON CONFLICT(tokenizer, deleted, superseded) DO UPDATE SET"
+    " n = n + excluded.n, canonical = canonical + excluded.canonical,"
+    " stored = stored + excluded.stored"
+)
+DOC_AGGREGATE_MOVE = (
+    "UPDATE doc_aggregates SET n = n + ?, canonical = canonical + ?, stored = stored + ?"
+    " WHERE tokenizer = ? AND deleted = ? AND superseded = ?"
+)
+
+
+def test_a_recorded_document_aggregate_would_not_pay_and_is_not_in_the_schema(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The measurement the row asked for: would a recorded group aggregate beat the pass?
+
+    The READ side says yes by a wide margin — that is measured here, not assumed. The
+    WRITE side is what decides it: an aggregate that has to move on every add, supersede
+    and delete pays 47–84 VM steps per write, so it only breaks even after ~31 writes per
+    `stats()` call, and `stats()` is one report per CLI verb. Not taken.
+    """
+    with Catalog(tmp_path / "db", create=True) as catalog:
+        for n in range(1, 66):
+            catalog.add(f"doc{n:03d}.txt", f"第{n}份文档 内容".encode(), tokenizer="trigram")
+        conn = catalog._conn
+
+        tables = {
+            row["name"]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+        assert "doc_aggregates" not in tables, (
+            "a recorded document aggregate is in the schema — it was measured not to pay"
+            " (47-84 VM steps on every write against 1,456 saved per stats() call, ~31"
+            " writes to break even); re-measure before keeping it"
+        )
+
+        pass_steps = _steps(conn, lambda: conn.execute(STATS_DOCUMENT_PASS_SQL).fetchall())
+
+        conn.execute(DOC_AGGREGATE_SCHEMA)
+        backfill = _steps(conn, lambda: conn.execute(DOC_AGGREGATE_BACKFILL))
+        conn.commit()
+        read = _steps(conn, lambda: conn.execute(DOC_AGGREGATE_READ).fetchall())
+        assert read < pass_steps, (
+            f"the recorded aggregate read ({read} VM steps) is not cheaper than the pass"
+            f" ({pass_steps}) — then the question is settled by the read alone"
+        )
+
+        # Warm the two write statements, then measure one execution of each.
+        for _ in range(3):
+            conn.execute(DOC_AGGREGATE_UPSERT, ("trigram", 0, 0, 1, 10, 5))
+            conn.execute(DOC_AGGREGATE_MOVE, (-1, -10, -5, "trigram", 0, 0))
+        upsert = _steps(
+            conn, lambda: conn.execute(DOC_AGGREGATE_UPSERT, ("trigram", 0, 0, 1, 10, 5))
+        )
+        move = _steps(
+            conn, lambda: conn.execute(DOC_AGGREGATE_MOVE, (-1, -10, -5, "trigram", 0, 0))
+        )
+        conn.rollback()
+
+    saving = pass_steps - read
+    assert upsert > 0 and move > 0, "the write side measured zero — nothing was measured"
+    break_even = saving / upsert
+    assert break_even > 20, (
+        f"the recorded aggregate now breaks even after {break_even:.1f} writes per"
+        f" stats() call ({saving} VM steps saved, {upsert} paid per add, {move} per"
+        " supersede/delete) — re-measure the callers before dismissing it"
+    )
+    assert backfill > pass_steps, (
+        "the one-time backfill of an older catalog is not even a pass — the fixture is"
+        " not the shape the measurement describes"
+    )
