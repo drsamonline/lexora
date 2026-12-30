@@ -21,7 +21,7 @@ the gram insert IS the largest by more than 3× the runner-up, that the loop run
 one statement per distinct gram (the count read from `_grams()` itself) at 10–40 VM steps
 each, and that the attribution covers ≥ 95% of the whole call. Both go red when the
 `executemany` is removed (measured). Suite **957 → 959 passed**, 16 skipped in this
-sandbox; ruff clean on the new file; the README's CI count moves with it (**1004 → 1005
+sandbox; ruff clean on the new file; the README's CI count moves with it (**1004 → 1006
 passed**).
 
 **Measured and NOT taken: a recorded per-(tokenizer, deleted, superseded) document aggregate

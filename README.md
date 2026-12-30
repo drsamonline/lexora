@@ -197,7 +197,7 @@ service spawns a subprocess, and a subprocess does not inherit `sys.path`. Witho
 which is why the count here said 492 when the suite had grown to 716.
 
 The count depends on what is installed, and every number is real: **716 passed, 13 skipped** on a
-bare checkout with the two prerequisites above, and **1005 passed** in CI, which installs
+bare checkout with the two prerequisites above, and **1006 passed** in CI, which installs
 `-e ".[dev,pdf,gui,ocr]"` — the figure the gate-kit job read on 2026-12-30.
 
 **Neither number is quoted as a target.** Both changed inside one day — CI read 743/11 this morning
