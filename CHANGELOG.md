@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+**Measured: one `add()` at 65 documents costs 1,496 VM steps, and 76.5% of it is the
+per-gram `doc_grams` insert (2026-12-30).** The read path was the last increment; this is
+the WRITE path question row 7's note named — what does `add()` of a new document cost at
+65 documents, and which single statement is the largest part of it — asked with SQLite's
+own progress handler (granularity 1) and attributed per statement through the trace
+callback. One `add()` of a new trigram document at 65 documents costs **1,496 VM steps**;
+**1,473** of them fall inside a traced statement. **1,127 — 76.5% — are the 49 executions
+of `INSERT OR IGNORE INTO doc_grams(gram, doc_id) VALUES (?, ?)`, one per distinct gram**
+(`_grams_insert`, an `executemany` over `path | title | body`), ~23 VM steps each. The
+next largest is the `documents` INSERT at **76** (5.2%), then the two `meta` counter
+updates at **24** each (1.6%), the FTS block writes at **42** for three rows, the
+`doc_gram_gap` reconcile at **31**, the `blobs` INSERT at **29**, the two `PRAGMA
+data_version` reads at **28**, and the `MAX(version)` lookup at **15**. Nothing is
+changed: the loop is the named target and changing it is its own increment. New
+`tests/test_add_cost.py` (2 tests) pins the total (1,400–1,600), the share (> 70%), that
+the gram insert IS the largest by more than 3× the runner-up, that the loop runs exactly
+one statement per distinct gram (the count read from `_grams()` itself) at 10–40 VM steps
+each, and that the attribution covers ≥ 95% of the whole call. Both go red when the
+`executemany` is removed (measured). Suite **957 → 959 passed**, 16 skipped in this
+sandbox; ruff clean on the new file; the README's CI count moves with it (**1004 → 1005
+passed**).
+
 **Measured and NOT taken: a recorded per-(tokenizer, deleted, superseded) document aggregate
 (2026-12-29).** The one grouped pass over `documents` is the last walk left in `stats()` —
 **1,470 of the report's 1,533 VM steps at 65 documents**. The question the WORKLIST row left
