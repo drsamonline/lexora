@@ -40,6 +40,7 @@ operation that can lose data, and therefore the only one that reports what it re
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -153,6 +154,29 @@ GRAM_DOC_INDEX_SCHEMA = (
 #: actually ships rather than a copy of it. A test that planned its own copy of the SQL would
 #: stay green if the shipped one changed.
 GRAMS_DELETE_SQL = "DELETE FROM doc_grams WHERE doc_id = ?"
+
+#: How many `(gram, doc_id)` pairs one `INSERT` statement carries. The gram loop used to run
+#: one statement per distinct gram (`executemany`), which at 65 documents was 49 executions
+#: and 1,127 of one `add()`'s 1,496 VM steps — 76.5% (measured 2026-12-30, tests/test_add_cost.py).
+#: A multi-row `VALUES` list puts the whole document's grams in one statement, so the fixed
+#: per-statement cost is paid once rather than once per gram. 100 pairs is 200 bound
+#: parameters, well under SQLite's variable limit (999 even on the oldest builds), and a
+#: document with more grams than that is chunked rather than refused.
+GRAM_INSERT_CHUNK = 100
+
+
+@functools.lru_cache(maxsize=32)
+def _gram_insert_sql(rows: int) -> str:
+    """The `INSERT OR IGNORE` for `rows` (gram, doc_id) pairs — one text per chunk size.
+
+    Built once per size and cached: the statement text is the same for every document, so
+    rebuilding it per write would be paying Python for work SQLite has already seen.
+    """
+    return (
+        "INSERT OR IGNORE INTO doc_grams(gram, doc_id) VALUES "
+        + ",".join(["(?, ?)"] * rows)
+    )
+
 
 #: The statement `_gram_rowids` runs — the short-query read path — named for the same reason
 #: `GRAMS_DELETE_SQL` is: the probe plans the statement the code ships, not a copy of it.
@@ -688,11 +712,13 @@ class Catalog:
         if tokenizer != "trigram":
             self._reconcile_gram_gap(doc_id)
             return
-        grams = self._grams(path) | self._grams(title or "") | self._grams(body)
-        self._conn.executemany(
-            "INSERT OR IGNORE INTO doc_grams(gram, doc_id) VALUES (?, ?)",
-            ((gram, doc_id) for gram in grams),
-        )
+        grams = sorted(self._grams(path) | self._grams(title or "") | self._grams(body))
+        for start in range(0, len(grams), GRAM_INSERT_CHUNK):
+            chunk = grams[start:start + GRAM_INSERT_CHUNK]
+            self._conn.execute(
+                _gram_insert_sql(len(chunk)),
+                [value for gram in chunk for value in (gram, doc_id)],
+            )
         # ADR-0029 call site 1 of 6: a document that just gained grams leaves the exception
         # set. Called from `add()` and from `_backfill_grams()` too, so both are covered here
         # rather than twice — one reconcile per document write is the price the ADR states.

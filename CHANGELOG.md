@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+**Changed: the gram loop is ONE batched `INSERT` per chunk, not one statement per gram —
+one `add()` at 65 documents falls 1,496 → 1,355 VM steps (2026-12-31).** The 2026-12-30
+measurement named the per-gram `doc_grams` insert as 76.5% of one `add()` — 1,127 steps in
+49 `executemany` executions. `_grams_insert` now hands the document's grams over in
+multi-row `INSERT OR IGNORE INTO doc_grams(gram, doc_id) VALUES (?, ?), (?, ?), …`
+statements of `GRAM_INSERT_CHUNK` (100) pairs, sorted by gram, so the `WITHOUT ROWID`
+primary key and `doc_grams_by_doc` are filled in key order and the fixed per-statement
+cost is paid once. Measured with the same progress handler at granularity 1: the gram
+statement is **1 execution and 989 steps (74.1% of the 1,335 attributed)** and the whole
+`add()` is **1,355 steps, down 141 (9.4%)**. What is left is per row — ~20 VM steps for
+each gram's two b-tree inserts — which is the part batching cannot reach. A document
+longer than a chunk is split, not truncated. `tests/test_add_cost.py` 2 → **3 tests**: the
+total re-pinned (1,250–1,450), the share (> 70%) and the largest-statement check kept, the
+loop asserted to run **one** statement for a 49-gram document, and a new chunk-boundary
+test (a 150-character document: `ceil(grams / 100)` statements, every gram in the table
+afterwards). The mutation — putting the `executemany` back — turns the total and the
+count red. Suite **959 → 960 passed**, 15 skipped in this sandbox; ruff **56** findings,
+none new. The README's CI count moves with it (**1006 → 1007 passed**).
+
 **Measured: one `add()` at 65 documents costs 1,496 VM steps, and 76.5% of it is the
 per-gram `doc_grams` insert (2026-12-30).** The read path was the last increment; this is
 the WRITE path question row 7's note named — what does `add()` of a new document cost at
