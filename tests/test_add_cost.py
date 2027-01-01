@@ -23,6 +23,20 @@ b-tree inserts — which is the part batching cannot reach.
 These tests hold both facts: the new total and share, and that the loop is one statement
 per chunk (not per gram). They go red if the statement shape changes back or the cost
 drifts.
+
+**And the third measurement (2026-12-31), the next target the row named: the `doc_gram_gap`
+reconcile.** ADR-0029 makes one document write run TWO statements — `GRAM_GAP_CLEAR_SQL`
+(`DELETE FROM doc_gram_gap WHERE doc_id = ?`) then `GRAM_GAP_RECONCILE_SQL` (an
+`INSERT OR IGNORE ... SELECT` that re-derives the row from the truth). Measured in one
+`add()` at 65 documents: **8 VM steps for the clear and 31 for the reconcile, 39 of the
+1,335 attributed — 2.9 %**. The question the row asked was whether ONE statement does the
+same work, and it does not: the two halves move the row in opposite directions (a
+document that has just gained grams must LEAVE the set, one that has just lost them must
+ENTER it), SQLite has no `MERGE` and no data-modifying CTE, and each single-statement
+candidate is shown below to leave the recorded set disagreeing with the derived walk in
+one state. So the pair stays — measured, not assumed — and its cost is pinned here: the
+trace must show exactly one clear and one reconcile per `add()`, and their sum must stay
+in the band. Nothing in the code changed.
 """
 
 from __future__ import annotations
@@ -32,7 +46,12 @@ import math
 import pathlib
 import re
 
-from lexora.catalog import GRAM_INSERT_CHUNK, Catalog
+from lexora.catalog import (
+    GRAM_GAP_CLEAR_SQL,
+    GRAM_GAP_RECONCILE_SQL,
+    GRAM_INSERT_CHUNK,
+    Catalog,
+)
 
 # The statement the gram loop runs, exactly as `_grams_insert` writes it: the first pair
 # of the multi-row VALUES list, with its literals collapsed by `_family`.
@@ -233,3 +252,120 @@ def test_a_document_longer_than_one_chunk_is_written_in_chunks_and_completely(
         f"{len(expected - stored)} grams were dropped and {len(stored - expected)} are"
         " extra — a chunk did not land whole"
     )
+
+
+# The two halves of the ADR-0029 reconcile, as `_reconcile_gram_gap` writes them: the
+# DELETE and the INSERT ... SELECT, each collapsed to the family `_family` gives them.
+GRAM_GAP_CLEAR = "DELETE FROM doc_gram_gap"
+GRAM_GAP_RECONCILE = "INSERT OR IGNORE INTO doc_gram_gap"
+
+
+def test_the_reconcile_is_two_statements_and_under_five_percent_of_one_add(
+    tmp_path: pathlib.Path,
+) -> None:
+    """What the `doc_gram_gap` reconcile costs inside one `add()` at 65 documents.
+
+    The row's next step was to MEASURE this before changing it. Measured: the clear is 8
+    VM steps and the reconcile 31, 39 of the 1,335 attributed — 2.9 % of one `add()` — in
+    exactly two statements, one execution each. The band is the pin: a reconcile that grew,
+    or a second one per write (ADR-0029 quotes ONE per document write), turns this red.
+    """
+    with _catalog_at_64(tmp_path) as catalog:
+        steps, runs = _measure_add(catalog, "doc066.txt", _body(66))
+
+    attributed = sum(steps.values())
+    clear = next((s for s in steps if s.startswith(GRAM_GAP_CLEAR)), None)
+    reconcile = next((s for s in steps if s.startswith(GRAM_GAP_RECONCILE)), None)
+    assert clear is not None, (
+        "the reconcile's clear is not in the trace of one add() — the gap row is no longer"
+        " cleared before it is re-derived (ADR-0029 rule 1)"
+    )
+    assert reconcile is not None, (
+        "the reconcile's INSERT ... SELECT is not in the trace of one add() — the gap row"
+        " is no longer re-derived from the truth"
+    )
+
+    assert runs[clear] == 1, (
+        f"the clear ran {runs[clear]} times in one add(), not once — a write path is"
+        " reconciling twice"
+    )
+    assert runs[reconcile] == 1, (
+        f"the reconcile ran {runs[reconcile]} times in one add(), not once — a write path"
+        " is reconciling twice"
+    )
+
+    total = steps[clear] + steps[reconcile]
+    assert 25 <= total <= 60, (
+        f"the reconcile costs {total} VM steps in one add() at 65 documents (clear"
+        f" {steps[clear]} + reconcile {steps[reconcile]}), not ~39 — the two statements"
+        " changed shape; re-measure before changing this band"
+    )
+    assert total / attributed < 0.05, (
+        f"the reconcile is now {total / attributed:.1%} of one add() ({total} of"
+        f" {attributed} VM steps), not ~2.9 % — ADR-0029's quoted price has moved"
+    )
+
+
+def test_no_single_statement_does_both_halves_of_the_reconcile(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Why the reconcile stays TWO statements: each single-statement candidate is wrong.
+
+    The halves move the row in opposite directions, and one statement cannot both insert
+    and delete (SQLite has no MERGE and no data-modifying CTE). That is not argued here —
+    it is run. Candidate A is the reconcile alone, with the clear dropped: a document that
+    has just gained grams KEEPS the gap row it should have left, and the recorded set now
+    disagrees with the derived walk. Candidate B is the clear alone: a live trigram
+    document with no gram is never put back, and the recorded set again disagrees. Both
+    comparisons are the same ones `tests/test_gram_gap.py` uses as the oracle, so a wrong
+    answer here is the silent one ADR-0029 says is worse than any slowness.
+    """
+    # A — the reconcile INSERT on its own: the row that should leave the set stays.
+    with Catalog(tmp_path / "a", create=True) as catalog:
+        doc_id = catalog.add("", b"", tokenizer="trigram").doc_id
+        in_set = [r["doc_id"] for r in catalog._conn.execute(
+            "SELECT doc_id FROM doc_gram_gap"
+        )]
+        assert in_set == [doc_id], (
+            "the empty document is not in the gap set — the fixture does not build the"
+            " state this candidate is supposed to fail in"
+        )
+        # It gains a gram, exactly as `_grams_insert` would leave it, and ONLY the
+        # reconcile runs: no clear.
+        catalog._conn.execute(
+            "INSERT OR IGNORE INTO doc_grams(gram, doc_id) VALUES (?, ?)", ("ab", doc_id)
+        )
+        catalog._conn.execute(GRAM_GAP_RECONCILE_SQL, (doc_id,))
+        recorded, recorded_total = catalog._gram_uncovered()
+        derived, derived_total = catalog._gram_uncovered_derived()
+        assert [r["doc_id"] for r in recorded] == [doc_id], (
+            "the row left the gap set without a clear — the fixture no longer builds the"
+            " state candidate A fails in"
+        )
+        assert derived_total == 0, (
+            f"the derived walk still calls {derived_total} documents uncovered — the"
+            " document does hold a gram, so this candidate is not the wrong one"
+        )
+        assert recorded_total != derived_total, (
+            "the reconcile alone agreed with the truth after all — one statement would do"
+            " the whole reconcile and this test is decoration"
+        )
+
+    # B — the clear on its own: the row that should be re-derived never comes back.
+    with Catalog(tmp_path / "b", create=True) as catalog:
+        doc_id = catalog.add("", b"", tokenizer="trigram").doc_id
+        catalog._conn.execute(GRAM_GAP_CLEAR_SQL, (doc_id,))
+        recorded, recorded_total = catalog._gram_uncovered()
+        derived, derived_total = catalog._gram_uncovered_derived()
+        assert derived_total == 1, (
+            f"the derived walk calls {derived_total} documents uncovered, not 1 — the"
+            " fixture no longer builds the state candidate B fails in"
+        )
+        assert recorded_total == 0, (
+            f"the recorded set still holds {recorded_total} rows after the clear — the"
+            " clear is not the statement under test"
+        )
+        assert recorded_total != derived_total, (
+            "the clear alone agreed with the truth after all — one statement would do the"
+            " whole reconcile and this test is decoration"
+        )

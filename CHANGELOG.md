@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+**Measured: the `doc_gram_gap` reconcile is TWO statements and 2.9 % of one `add()` — and no
+single statement does the same work (2027-01-01).** The 2026-12-31 measurement left the
+reconcile as the named next target: ADR-0029 makes one document write run
+`GRAM_GAP_CLEAR_SQL` (`DELETE FROM doc_gram_gap WHERE doc_id = ?`) and then
+`GRAM_GAP_RECONCILE_SQL` (an `INSERT OR IGNORE ... SELECT` that re-derives the row from the
+truth), and the question was whether one statement could do both halves. Measured in one
+`add()` at 65 documents with the same progress handler at granularity 1: **8 VM steps for
+the clear and 31 for the reconcile — 39 of the 1,335 attributed, 2.9 %**, one execution of
+each. It cannot be one statement: the halves move the row in opposite directions (a document
+that has just gained grams must LEAVE the set, one that has just lost them must ENTER it),
+SQLite has no `MERGE` and no data-modifying CTE. `tests/test_add_cost.py` 3 → **5 tests**:
+the reconcile's two statements are pinned (exactly one clear and one reconcile per `add()`,
+sum in a 25–60 band, under 5 % of the attributed steps) and the two single-statement
+candidates are RUN against the derived oracle — the reconcile alone leaves a stale gap row
+(recorded 1, truth 0) and the clear alone leaves a document uncovered (recorded 0, truth
+1), so neither is a substitute. Both mutations (the clear dropped; a second reconcile per
+write) turn the first test red. **No code changed.** Suite **966 → 968 passed**, 15 skipped
+in this sandbox; ruff clean on the file, 85 findings in the tree before and after, none
+new. The README's CI count moves with it (**1007 → 1009 passed**).
+
 **Changed: the gram loop is ONE batched `INSERT` per chunk, not one statement per gram —
 one `add()` at 65 documents falls 1,496 → 1,355 VM steps (2026-12-31).** The 2026-12-30
 measurement named the per-gram `doc_grams` insert as 76.5% of one `add()` — 1,127 steps in
